@@ -306,6 +306,51 @@ Tudo isto trata do processo (PRs, pipelines, serviços), nunca de ranking de pes
 - **SLOs** (*Métricas → SLOs*). Seus SLOs num arquivo JSON local (copie [`docs/slo.example.json`](docs/slo.example.json)), calculados a partir de Prometheus (ou datasource do Grafana), incidentes ou alertas de infra: orçamento consumido, taxa de queima e sinal de congelamento. Variáveis: `SLO_FILE`, `SLO_POLL_MIN`, `SLO_FREEZE_AT`, `PROMETHEUS_URL`, `PROMETHEUS_TOKEN`.
 - **Webhooks de entrada.** **Desligados por padrão** (`WEBHOOKS_PORT`). Um segundo listener em `127.0.0.1` que aceita requisições assinadas (GitHub, Grafana, genérico) e apenas dispara uma atualização; nada é gravado. Use o seu próprio túnel. Variáveis: `WEBHOOKS_GITHUB_SECRET`, `WEBHOOKS_SECRET`, `WEBHOOKS_SIG_HEADER`. Veja o ADR 0033.
 
+### Catálogo, dependências, custos e aprendizado
+
+Tudo opcional e só leitura; o `npm run doctor` mostra o que está ligado.
+
+- **Catálogo de serviços** (`G B`). Um arquivo JSON com seus serviços: time ou papel responsável (nunca uma pessoa), repos, tier 1-4, runbook e `dependsOn`. Copie [`docs/catalog.example.json`](docs/catalog.example.json) e defina `CATALOG_FILE`. Guarde o arquivo real em `office/local/catalog.json`, que o git ignora. Rastreabilidade, SLOs e incidentes usam o catálogo (um chip com tier e runbook ao lado do nome do serviço), e `TRACE_SERVICE_REPOS` continua valendo e é somado a ele. Um arquivo inválido aparece em Atenção. ADR 0035.
+- **Saúde de dependências e segredos** (*Catálogo → Dependency health*). Por repositório: alertas abertos do Dependabot por severidade, alertas abertos de secret scanning, último release e PRs de atualização abertos (Dependabot/Renovate). Só contagens; o valor de um segredo nunca é lido nem guardado. O `GITHUB_TOKEN` precisa de *Dependabot alerts: read* e *Secret scanning alerts: read* (fine-grained) ou `security_events`/`repo` (classic); sem isso, ou com o recurso desligado no repo, a célula mostra *indisponível*. Variáveis: `DEPS_POLL_MIN`, `DEPS_WARN_SEVERITY`, `DEPS_RELEASE_STALE_DAYS`. ADR 0036.
+- **FinOps** (*Métricas → Costs*). O custo de IA vem das execuções de agentes e do ledger do office do próprio deck (por tipo, nunca por pessoa; sessões interativas do Claude Code ou Cursor não entram). A cobrança de nuvem fica **desligada** até `FINOPS_CLOUD_BILLING=on`:
+
+  | Provedor | Precisa de | Observações |
+  | --- | --- | --- |
+  | DigitalOcean | token com o escopo `billing:read` | mês corrente e faturas fechadas; sem o escopo mostra *indisponível* |
+  | Azure | o papel *Cost Management Reader* (Monitoring Reader não basta) | 6 meses em uma consulta; `AZURE_COST_API_VERSION` |
+  | Heroku | nada | só manual: `FINOPS_MANUAL_COSTS=heroku=25` |
+
+  Não há conversão de moeda: linhas fora de `FINOPS_CURRENCY` são listadas, mas não somadas. Orçamentos e alertas: `FINOPS_AI_BUDGET_USD_MONTH`, `FINOPS_CLOUD_BUDGET_MONTH`, `FINOPS_ALERT_PCTS`, `FINOPS_POLL_HOURS`. ADR 0037.
+- **Temas de capacitação** (*Métricas → Learning themes* e o relatório semanal). Temas de estudo agrupados **por tema** (segurança, testes, observabilidade, deploys…) a partir dos achados de review aceitos, incidentes e lições de postmortem, com evidência e tendência. Nunca por pessoa. Variáveis: `LEARNING_WINDOW_DAYS`, `LEARNING_MIN_EVIDENCE`. ADR 0040.
+
+### Aprovar pelo celular
+
+**Desligado por padrão** (`OFFICE_APPROVALS=on`, exige o office ligado). O deck publica cada item *Needs you* num canal **privado** do Discord (`OFFICE_APPROVALS_CHANNEL_ID`, fora de `OFFICE_CHANNELS`) e lê as reações por polling, então não há nenhuma porta de entrada nova. O bot precisa de View Channel, Send Messages, Add Reactions e Read Message History nesse canal.
+
+- **Só as suas reações contam** (`OFFICE_OWNER_CHAT_USER_ID`): ✅ resolve, 🗑 descarta, ⏸ pausa o agente. Duas reações diferentes não fazem nada. Reações do bot ou de qualquer outra pessoa são ignoradas.
+- Cada ação roda uma vez e fica auditada como vinda do chat. Aprovações pendentes expiram após `OFFICE_APPROVALS_TTL_HOURS`; a resposta leva até cerca de 30 segundos.
+- Um PR pronto para merge é apenas avisado, com link (`OFFICE_APPROVALS_MERGE_READY`). **Merge nunca é possível pelo celular**; continua sendo um clique em *Authorize merge* no deck. ADR 0038.
+
+### `npx tldeck` e Docker
+
+Preparado para uso local e **não publicado** (o pacote é `private`). A partir de um clone, depois do `npm run build`:
+
+```bash
+npx tldeck                    # inicia; lê o .env da pasta atual
+npx tldeck doctor --online    # confere a configuração
+npx tldeck demo               # dados de demonstração, sem tokens
+npx tldeck --env ./meu.env --config-root ./config
+```
+
+`TLDECK_CONFIG_ROOT` é a pasta com o `.env`, o catálogo, o arquivo de SLOs e o `office/local` (padrão: a raiz do repositório).
+
+```bash
+cp .env.example .env          # crie antes, ou o Docker cria uma pasta com esse nome
+docker compose up --build     # http://127.0.0.1:9999
+```
+
+O compose publica a porta **só em `127.0.0.1`**, e a checagem de Host continua valendo. O servidor só escuta em `0.0.0.0` dentro de um contêiner, então expor a porta na sua rede (mudando o mapeamento do compose) é responsabilidade sua e não é recomendado. A imagem não tem `gh` nem `claude` CLI: defina `GITHUB_TOKEN`; execuções de agentes, o office e os hooks de sessão não funcionam nela (os hooks no host ainda podem postar na porta publicada). Os dados ficam no volume `tldeck-data`. ADR 0039.
+
 ---
 
 ## Infra em tempo real

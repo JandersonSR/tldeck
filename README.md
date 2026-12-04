@@ -306,6 +306,51 @@ All of these are about the process (PRs, pipelines, services), never a ranking o
 - **SLOs** (*Metrics → SLOs*). Your SLOs in a local JSON file (copy [`docs/slo.example.json`](docs/slo.example.json)), computed from Prometheus (or a Grafana datasource), incidents or infra alerts: budget consumed, burn rate and a freeze signal. Variables: `SLO_FILE`, `SLO_POLL_MIN`, `SLO_FREEZE_AT`, `PROMETHEUS_URL`, `PROMETHEUS_TOKEN`.
 - **Inbound webhooks.** **Off by default** (`WEBHOOKS_PORT`). A second listener on `127.0.0.1` that accepts signed requests (GitHub, Grafana, generic) and only triggers a refresh; nothing is written. Reach it with your own tunnel. Variables: `WEBHOOKS_GITHUB_SECRET`, `WEBHOOKS_SECRET`, `WEBHOOKS_SIG_HEADER`. See ADR 0033.
 
+### Catalog, dependencies, costs and learning
+
+All optional, all read-only, and `npm run doctor` shows which are on.
+
+- **Service catalog** (`G B`). A JSON file with your services: owning team or role (never a person), repos, tier 1-4, runbook and `dependsOn`. Copy [`docs/catalog.example.json`](docs/catalog.example.json) and set `CATALOG_FILE`. Keep the real file at `office/local/catalog.json`, which git ignores. Traceability, SLOs and incidents use it (a chip with tier and runbook next to a service name), and `TRACE_SERVICE_REPOS` still works and is added to it. An invalid file shows up in Attention. ADR 0035.
+- **Dependency and secret health** (*Catalog → Dependency health*). Per repository: open Dependabot alerts by severity, open secret scanning alerts, last release and open Dependabot/Renovate PRs. Counts only; secret values are never read or stored. The `GITHUB_TOKEN` needs *Dependabot alerts: read* and *Secret scanning alerts: read* (fine-grained) or `security_events`/`repo` (classic); without them, or with the feature off in the repo, the cell says *not available*. Variables: `DEPS_POLL_MIN`, `DEPS_WARN_SEVERITY`, `DEPS_RELEASE_STALE_DAYS`. ADR 0036.
+- **FinOps** (*Metrics → Costs*). AI cost comes from the deck's own agent runs and office ledger (by kind, never by person; interactive Claude Code or Cursor sessions are not included). Cloud billing is **off** until `FINOPS_CLOUD_BILLING=on`:
+
+  | Provider | Needs | Notes |
+  | --- | --- | --- |
+  | DigitalOcean | token with the `billing:read` scope | month to date and closed invoices; without the scope it shows *not available* |
+  | Azure | the *Cost Management Reader* role (Monitoring Reader is not enough) | 6 months in one query; `AZURE_COST_API_VERSION` |
+  | Heroku | nothing | manual only: `FINOPS_MANUAL_COSTS=heroku=25` |
+
+  There is no currency conversion: lines outside `FINOPS_CURRENCY` are listed but not summed. Budgets and alerts: `FINOPS_AI_BUDGET_USD_MONTH`, `FINOPS_CLOUD_BUDGET_MONTH`, `FINOPS_ALERT_PCTS`, `FINOPS_POLL_HOURS`. ADR 0037.
+- **Learning themes** (*Metrics → Learning themes* and the weekly report). Study topics grouped **by theme** (security, tests, observability, deploys…) from accepted review findings, incidents and postmortem lessons, with evidence and trend. Never by person. Variables: `LEARNING_WINDOW_DAYS`, `LEARNING_MIN_EVIDENCE`. ADR 0040.
+
+### Approve from your phone
+
+**Off by default** (`OFFICE_APPROVALS=on`, needs the office on). The deck posts each *Needs you* item to a **private** Discord channel (`OFFICE_APPROVALS_CHANNEL_ID`, not listed in `OFFICE_CHANNELS`) and reads the reactions by polling, so there is no new inbound port. The bot needs View Channel, Send Messages, Add Reactions and Read Message History there.
+
+- **Only your reactions count** (`OFFICE_OWNER_CHAT_USER_ID`): ✅ resolve, 🗑 dismiss, ⏸ pause the agent. Two different reactions do nothing. Reactions from the bot or anyone else are ignored.
+- Each action runs once and is audited as coming from the chat. Pending approvals expire after `OFFICE_APPROVALS_TTL_HOURS`; the answer takes up to about 30 seconds.
+- A PR ready to merge is only announced, with a link (`OFFICE_APPROVALS_MERGE_READY`). **Merging is never possible from the phone**; it stays an *Authorize merge* click on the deck. ADR 0038.
+
+### `npx tldeck` and Docker
+
+Prepared for local use and **not published** (the package is `private`). From a clone, after `npm run build`:
+
+```bash
+npx tldeck                    # start; reads .env from the current folder
+npx tldeck doctor --online    # checks the setup
+npx tldeck demo               # demo data, no tokens
+npx tldeck --env ./my.env --config-root ./config
+```
+
+`TLDECK_CONFIG_ROOT` is the folder with `.env`, the catalog, the SLO file and `office/local` (default: the repository root).
+
+```bash
+cp .env.example .env          # create it first, or Docker creates a folder with that name
+docker compose up --build     # http://127.0.0.1:9999
+```
+
+The compose file publishes the port on **`127.0.0.1` only**, and the Host check still applies. The server only listens on `0.0.0.0` inside a container, so exposing the port on your network (changing the compose mapping) is your responsibility and not recommended. The image has no `gh` or `claude` CLI: set `GITHUB_TOKEN`; agent runs, the office and the session hooks are not available in it (hooks on the host can still post to the published port). Data lives in the `tldeck-data` volume. ADR 0039.
+
 ---
 
 ## Infra in real time
