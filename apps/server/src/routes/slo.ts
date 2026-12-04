@@ -1,6 +1,7 @@
+// SLOs and error budget (read-only).
 import type { FastifyInstance } from 'fastify';
+import type { SloService } from '../slo/service.js';
 
-// Stub of the shared base: the feature package fills in the routes and the opts type.
-export async function sloRoutes(app: FastifyInstance, opts: Record<string, unknown>): Promise<void> {
-  void app; void opts;
+export async function sloRoutes(app: FastifyInstance, opts: { slo: Pick<SloService, 'summary'> }): Promise<void> {
+  app.get('/api/slo', async () => opts.slo.summary());
 }
