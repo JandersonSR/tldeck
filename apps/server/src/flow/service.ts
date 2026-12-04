@@ -54,7 +54,7 @@ export class FlowService implements AttentionSource {
       ...s.overLimit.map((o): AttentionItem => ({ id: `wip:${o.person}`, kind: 'wip_exceeded', tone: 'warning', vars: { person: o.person, open: o.open }, to: 'metrics' })),
       ...s.stale.map((p): AttentionItem => ({
         id: `stale:${p.url}`, kind: 'pr_stale', tone: 'warning', to: 'deploy', url: p.url,
-        vars: { title: p.title, hours: p.waitingHours, status: STATUS_TEXT[p.status] ?? p.status, limit: p.thresholdHours },
+        vars: { title: p.title, hours: p.waitingHours, status: p.status, limit: p.thresholdHours },
       })),
     ];
   }

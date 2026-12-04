@@ -116,7 +116,7 @@ export async function buildApp({ config, store = new DeckStore(config.mongo), se
   await app.register(activitiesRoutes, { config, store, mask, notifier, views });
   await app.register(claudeAgentsRoutes, { port: config.demo.on ? new DemoClaudeAgents() : new ClaudeAgents(), mask });
 
-  const risk = new RiskService(config, store, sync, featMaps, mask, app.log);
+  const risk = new RiskService(config, store, sync, featMaps, mask, app.log, gh);
   const merge = new MergeService(config, store, gh, mask, app.log, hub, () => void sync.run());
   const trace = new TraceService(config, store);
   const flow = new FlowService(config, store, hub);

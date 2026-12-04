@@ -8,7 +8,7 @@ import { BlockersBlock, DailyBlock, PrsBlock, QueueBlock, ReviewsBlock } from '.
 import { useRuns } from '@/hooks/use-runs';
 import { useAttention } from '@/hooks/use-attention';
 import { useStaffAlerts } from '@/hooks/use-staff';
-import { ATTENTION_TEXT } from './attention';
+import { ATTENTION_TEXT, attentionVars } from './attention';
 import { RunStatusPill } from '../runs/runs-view';
 import { TaskPhasePill } from '../runs/task-detail';
 import { fmtCost } from '@/lib/format';
@@ -97,7 +97,7 @@ function StaffBlock({ goTo }: { goTo: (v: OverviewTarget) => void }) {
     if (parts.length) rows.push({ icon: Flag, text: `${i.name}: ${parts.join(' · ')}`, tone: i.late || i.blocked ? 'danger' : 'warning', to: 'product' });
   }
   for (const a of attention) {
-    rows.push({ icon: a.kind.startsWith('ci_') || a.kind.startsWith('slo_') ? Activity : GitPullRequest, text: t(ATTENTION_TEXT[a.kind], a.vars), tone: a.tone, to: a.to });
+    rows.push({ icon: a.kind.startsWith('ci_') || a.kind.startsWith('slo_') ? Activity : GitPullRequest, text: t(ATTENTION_TEXT[a.kind], attentionVars(a.vars)), tone: a.tone, to: a.to });
   }
   return (
     <BlockCard icon={ShieldAlert} title={t('Attention')} count={rows.length || undefined} countTone={rows.some(r => r.tone === 'danger') ? 'danger' : 'warning'} className="!min-h-0">
