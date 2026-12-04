@@ -8,6 +8,7 @@ import type { AlertHub } from '../notify/alert-hub.js';
 import { deckRoute, makeAlert } from '../notify/alert-hub.js';
 import type { RiskService } from '../risk/service.js';
 import type { SloService } from '../slo/service.js';
+import type { LearningService } from '../learning/service.js';
 import type { DeckStore } from '../store/store.js';
 import type { Decision } from '../domain/decisions.js';
 import type { DoraIssue } from '../domain/dora.js';
@@ -20,7 +21,7 @@ import { buildWeekly, type FollowUp, type WeeklyReport } from './build.js';
 import { followUpVerdict, kaizenProposals, measureMetric, proposalText, type KaizenInput, type KzRun } from './kaizen.js';
 import { shiftWeek, weekBounds } from './week.js';
 
-export interface ReportDeps { risk: RiskService; flow: FlowService; ci: CiService; slo: SloService; infra: InfraService }
+export interface ReportDeps { risk: RiskService; flow: FlowService; ci: CiService; slo: SloService; infra: InfraService; learning?: Pick<LearningService, 'summary'> }
 
 interface StoredReport { week: string; generatedAt: Date; report: WeeklyReport; notifiedAt?: Date }
 
@@ -112,9 +113,11 @@ export class ReportService {
     }
     const { input, issues, incidents, decisions } = await this.load(week);
     const [risk, flow, ci, slo] = await Promise.all([this.deps.risk.summary(), this.deps.flow.summary(), this.deps.ci.summary(), this.deps.slo.summary()]);
+    const learning = await this.deps.learning?.summary().catch(() => undefined);
     const report = buildWeekly({
       week, tzOffsetMin: this.tz, now, failureRe: this.cfg.dora.failureRe, prs: issues, incidents, decisions,
       risk, flow, ci, slo, proposals: kaizenProposals(input), followups: this.followups(decisions, input),
+      ...(learning ? { learning } : {}),
     });
     await this.col.updateOne({ week }, { $set: { week, generatedAt: new Date(now), report } }, { upsert: true });
     return report;

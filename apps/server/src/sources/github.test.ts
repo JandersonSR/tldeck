@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
-import { fetchIssueLinks, parseIssueRef, type GitHubClient } from './github.js';
+import { describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
+import { fetchIssueLinks, ghStatusOf, GitHubClient, parseIssueRef } from './github.js';
 
 const issue = (n: number) => ({
   number: n, title: `Issue ${n}`, url: `https://github.com/o/board/issues/${n}`, state: 'OPEN',
@@ -38,5 +39,20 @@ describe('fetchIssueLinks', () => {
     expect(parseIssueRef('https://github.com/o/board/issues/12')).toEqual({ owner: 'o', repo: 'board', number: 12 });
     expect(parseIssueRef('o/board#12')).toEqual({ owner: 'o', repo: 'board', number: 12 });
     expect(parseIssueRef('board 12')).toBeUndefined();
+  });
+});
+
+describe('GitHubClient.rest errors', () => {
+  it('keeps the real GitHub status next to the folded statusCode', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ message: 'Not Found' }), { status: 404 }));
+    try {
+      const gh = new GitHubClient({ token: 'test-token' });
+      const err = await gh.rest('GET', '/repos/org/api/dependabot/alerts', z.array(z.unknown())).catch(e => e);
+      expect(ghStatusOf(err)).toBe(404);
+      expect((err as { statusCode?: number }).statusCode).toBe(502);
+      expect(ghStatusOf(new Error('x'))).toBeUndefined();
+    } finally {
+      fetchMock.mockRestore();
+    }
   });
 });

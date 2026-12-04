@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 
 export interface SloItem {
-  id: string; name: string; objective: number;
+  id: string; name: string; objective: number; service?: string;
   /** Fraction of the error budget used (1 = exhausted); null = not measured. */
   consumed: number | null; burnRate: number | null; freeze: boolean;
   windowDays: number; source: 'prometheus' | 'incidents' | 'infra'; badRatio: number | null; error?: string;

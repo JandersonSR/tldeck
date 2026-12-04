@@ -87,3 +87,32 @@ describe('OfficeDiscord', () => {
     await expect(d.reactionUsers('1', '5', '👍')).resolves.toEqual(['u1', 'u2']);
   });
 });
+
+describe('OfficeDiscord approvals helpers', () => {
+  it('editMessage on a channel that is not allowed throws OfficeWriteDenied', async () => {
+    const { calls, fetcher } = fake();
+    const d = new OfficeDiscord('tok', new Set(['1']), fetcher);
+    await expect(d.editMessage('2', '5', 'x')).rejects.toBeInstanceOf(OfficeWriteDenied);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('editMessage patches with empty allowed_mentions', async () => {
+    const { calls, fetcher } = fake();
+    const d = new OfficeDiscord('tok', new Set(['1']), fetcher);
+    await d.editMessage('1', '5', '@everyone done');
+    expect(calls[0]).toMatchObject({ method: 'PATCH', body: { content: '@everyone done', allowed_mentions: { parse: [] } } });
+    expect(calls[0]!.url).toContain('/channels/1/messages/5');
+  });
+
+  it('reactionCounts parses the reactions of a message', async () => {
+    const { fetcher } = fake([{ json: { id: '5', reactions: [{ emoji: { name: '✅' }, count: 2 }, { emoji: { name: null }, count: 1 }] } }]);
+    const d = new OfficeDiscord('tok', new Set(), fetcher);
+    await expect(d.reactionCounts('1', '5')).resolves.toEqual([{ emoji: '✅', count: 2 }]);
+  });
+
+  it('reactionCounts defaults to no reactions', async () => {
+    const { fetcher } = fake([{ json: { id: '5' } }]);
+    const d = new OfficeDiscord('tok', new Set(), fetcher);
+    await expect(d.reactionCounts('1', '5')).resolves.toEqual([]);
+  });
+});

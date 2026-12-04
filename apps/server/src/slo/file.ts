@@ -15,6 +15,7 @@ const Source = z.discriminatedUnion('type', [
 const Slo = z.object({
   id: z.string().regex(/^[\w.-]{1,60}$/, 'id: letters, digits, "_", "-" or "."'),
   name: z.string().min(1).max(120),
+  service: z.string().min(1).max(64).optional(),
   objective: z.number().min(90).max(99.999),
   windowDays: z.number().int().min(1).max(90).default(28),
   source: Source,

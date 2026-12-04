@@ -7,7 +7,7 @@ import { parseConfig } from '../config.js';
 import type { Alert } from '../notify/alert-hub.js';
 import type { ChatMessage } from '../sources/chat.js';
 import { DeckStore } from '../store/store.js';
-import { NeedsRepo } from './repos.js';
+import { AuditRepo, NeedsRepo } from './repos.js';
 import { OfficeService, type OfficeWriter } from './service.js';
 
 const T0 = Date.parse('2026-11-16T12:00:00Z');
@@ -64,6 +64,8 @@ async function setup(opts: { runsDay?: number; result?: () => Partial<RunResult>
     send: async (...args) => { calls.push({ fn: 'send', args }); return { id: `r${calls.length}` }; },
     sendAsPersona: async (...args) => { calls.push({ fn: 'sendAsPersona', args }); return { id: `p${calls.length}` }; },
     reactionUsers: async (_c, _m, emoji) => reactions[emoji] ?? [],
+    editMessage: async (...args) => { calls.push({ fn: 'editMessage', args }); },
+    reactionCounts: async () => [],
   };
   const svc = new OfficeService(cfg, store, s => ({ text: s }), { warn: noop, error: noop }, { send: async (a: Alert) => { alerts.push(a); return true; } }, {
     reader: { messagesSince: async (_c, since) => inbox.filter(m => Date.parse(m.at) >= since) },
@@ -205,6 +207,18 @@ describe('OfficeService', () => {
     expect(await t.svc.resolve(item._id, 'done')).toBeNull();
     expect(await t.svc.needs('open')).toHaveLength(0);
     expect(await t.svc.needs('resolved')).toHaveLength(1);
+  });
+
+  it('resolve and pause via chat are audited with "(via chat)"', async () => {
+    const t = await setup();
+    const item = await new NeedsRepo(t.store).create({ kind: 'proposal', agentId: 'nina', ledgerId: 'l1', title: 'Gap in the base', detail: '', link: '' });
+    expect(await t.svc.resolve(item._id, 'dismissed', 'chat')).toMatchObject({ status: 'dismissed' });
+    expect(await t.svc.pause('nina', true, 'chat')).toBe(true);
+    const audit = await new AuditRepo(t.store).recent(10);
+    expect(audit.find(a => a.kind === 'needs_dismissed')?.detail).toBe('Gap in the base (via chat)');
+    expect(audit.find(a => a.kind === 'paused')?.detail).toContain('(via chat)');
+    expect(t.svc.agentIds()).toEqual(['nina']);
+    expect(t.svc.botId()).toBe('bot-1');
   });
 
   it('is off with a reason when disabled', async () => {

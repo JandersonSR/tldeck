@@ -5,6 +5,9 @@ import { execCmd } from '../util/exec.js';
 
 const GQL_URL = 'https://api.github.com/graphql';
 
+/** The real GitHub HTTP status of a failed `rest` call (statusCode folds 403/404 into 502). */
+export const ghStatusOf = (e: unknown): number | undefined => (e as { ghStatus?: number })?.ghStatus;
+
 export class GitHubClient {
   private token: string | undefined;
   private login: string | undefined;
@@ -38,7 +41,7 @@ export class GitHubClient {
     const data = (await res.json().catch(() => ({}))) as { message?: string; errors?: Array<{ message?: string } | string> };
     if (!res.ok) {
       const detail = data.errors?.map(e => (typeof e === 'string' ? e : e.message)).filter(Boolean).join('; ');
-      throw Object.assign(new Error(`GitHub ${res.status}: ${data.message ?? 'erro'}${detail ? ` (${detail})` : ''}`), { statusCode: [405, 409, 422].includes(res.status) ? 409 : 502 });
+      throw Object.assign(new Error(`GitHub ${res.status}: ${data.message ?? 'erro'}${detail ? ` (${detail})` : ''}`), { statusCode: [405, 409, 422].includes(res.status) ? 409 : 502, ghStatus: res.status });
     }
     return schema.parse(data);
   }

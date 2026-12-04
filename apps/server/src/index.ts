@@ -3,7 +3,7 @@ import { loadDotEnv, parseConfig } from './config.js';
 loadDotEnv(); // before loading v2's lib/store.js (reads AGENT_BOARD_DIR on import)
 
 const { buildApp } = await import('./app.js');
-const { HOST } = await import('./http/security.js');
+const { listenHost } = await import('./http/security.js');
 const { DeckStore } = await import('./store/store.js');
 
 const { nodeCheck, rootEngines, runDoctor } = await import('./doctor/checks.js');
@@ -28,7 +28,7 @@ const shutdown = async () => { await app.close(); await store.close(); process.e
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
 
-await app.listen({ host: HOST, port: config.port });
+await app.listen({ host: listenHost(), port: config.port });
 app.log.info(`TLDeck at http://localhost:${config.port}`);
 
 // Offline self-check: only warns, never blocks.

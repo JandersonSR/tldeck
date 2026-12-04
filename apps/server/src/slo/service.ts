@@ -78,7 +78,7 @@ export class SloService implements AttentionSource {
     const items: SloDetail['items'] = [];
     for (const slo of loaded.slos) {
       const r = await this.one(slo, now, incidents, infraEvents);
-      items.push({ id: r.id, name: r.name, objective: r.objective, consumed: r.consumed, burnRate: r.burnRate, freeze: r.freeze, windowDays: r.windowDays, source: r.source, badRatio: r.badRatio, error: r.error, incidents: r.incidents });
+      items.push({ id: r.id, name: r.name, ...(r.service ? { service: r.service } : {}), objective: r.objective, consumed: r.consumed, burnRate: r.burnRate, freeze: r.freeze, windowDays: r.windowDays, source: r.source, badRatio: r.badRatio, error: r.error, incidents: r.incidents });
     }
     const detail: SloDetail = { configured: true, items, freezeAt: this.cfg.slo.freezeAt, generatedAt: new Date(now).toISOString() };
     this.keep(now, detail);

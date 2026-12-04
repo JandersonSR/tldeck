@@ -1,5 +1,5 @@
 // "Today" screen: everything the Tech Lead needs to see in one place.
-import { Activity, Bot, Flag, GitPullRequest, Landmark, ListChecks, PlayCircle, Server, ShieldAlert, Siren } from 'lucide-react';
+import { Activity, Bot, Flag, GitPullRequest, Landmark, Library, ListChecks, PlayCircle, Server, ShieldAlert, Siren, Wallet } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { BlockCard, Dot, Pill } from '@/components/common';
 import { useAgentSessionsContext } from '@/hooks/use-agent-sessions';
@@ -39,7 +39,15 @@ function RunsBlock({ goTo }: { goTo: (v: OverviewTarget, id?: string) => void })
   );
 }
 
-export type OverviewTarget = 'agents' | 'settings' | 'deploy' | 'runs' | 'product' | 'infra' | 'incidents' | 'decisions' | 'queue' | 'metrics' | 'trace' | 'report';
+export type OverviewTarget = 'agents' | 'settings' | 'deploy' | 'runs' | 'product' | 'infra' | 'incidents' | 'decisions' | 'queue' | 'metrics' | 'trace' | 'report' | 'catalog' | 'office';
+
+/** Icon per attention kind: security, budget and catalog have their own; CI and SLO share one. */
+function attentionIcon(kind: string): typeof Siren {
+  if (kind.startsWith('deps_') || kind.startsWith('secret_')) return ShieldAlert;
+  if (kind.startsWith('budget_')) return Wallet;
+  if (kind.startsWith('catalog_')) return Library;
+  return kind.startsWith('ci_') || kind.startsWith('slo_') ? Activity : GitPullRequest;
+}
 
 function AgentsBlock({ goTo }: { goTo: (v: OverviewTarget) => void }) {
   const { sessions } = useAgentSessionsContext();
@@ -97,7 +105,7 @@ function StaffBlock({ goTo }: { goTo: (v: OverviewTarget) => void }) {
     if (parts.length) rows.push({ icon: Flag, text: `${i.name}: ${parts.join(' · ')}`, tone: i.late || i.blocked ? 'danger' : 'warning', to: 'product' });
   }
   for (const a of attention) {
-    rows.push({ icon: a.kind.startsWith('ci_') || a.kind.startsWith('slo_') ? Activity : GitPullRequest, text: t(ATTENTION_TEXT[a.kind], attentionVars(a.vars)), tone: a.tone, to: a.to });
+    rows.push({ icon: attentionIcon(a.kind), text: t(ATTENTION_TEXT[a.kind], attentionVars(a.vars)), tone: a.tone, to: a.to });
   }
   return (
     <BlockCard icon={ShieldAlert} title={t('Attention')} count={rows.length || undefined} countTone={rows.some(r => r.tone === 'danger') ? 'danger' : 'warning'} className="!min-h-0">

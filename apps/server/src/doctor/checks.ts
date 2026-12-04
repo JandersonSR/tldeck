@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { REPO_ROOT, type Config } from '../config.js';
+import { loadCatalog } from '../catalog/file.js';
 import { loadRoster } from '../office/roster.js';
 
 export type DoctorState = 'ok' | 'warn' | 'off' | 'error';
@@ -183,6 +184,52 @@ function processSignalChecks(cfg: Config): DoctorCheck[] {
   return out;
 }
 
+/** R3 features: catalog, dependency health, FinOps, phone approvals and the container. Never shows values. */
+function r3Checks(cfg: Config, env: Record<string, string | undefined>): DoctorCheck[] {
+  const out: DoctorCheck[] = [];
+
+  if (!cfg.catalog.file) out.push({ id: 'catalog', label: 'Service catalog', state: 'off', detail: 'off (set CATALOG_FILE to turn it on)' });
+  else {
+    const r = loadCatalog(cfg.catalog.file);
+    out.push(r.error
+      ? { id: 'catalog', label: 'Service catalog', state: 'error', detail: r.error, hint: 'fix the file set in CATALOG_FILE (see docs/catalog.example.json)' }
+      : r.warnings.length
+        ? { id: 'catalog', label: 'Service catalog', state: 'warn', detail: r.warnings.slice(0, 3).join('; ') }
+        : { id: 'catalog', label: 'Service catalog', state: 'ok', detail: `${r.catalog!.services.length} services, ${new Set(r.catalog!.services.flatMap(s => s.repos)).size} repos` });
+  }
+
+  const hasGithub = !!cfg.github.token || !!cfg.github.org;
+  out.push(!hasGithub
+    ? { id: 'deps', label: 'Dependency health', state: 'off', detail: 'off (needs GitHub: set GITHUB_ORG and GITHUB_TOKEN)' }
+    : { id: 'deps', label: 'Dependency health', state: 'ok', detail: 'read-only; token needs Dependabot alerts: read and Secret scanning alerts: read (fine-grained) or security_events/repo (classic)' });
+
+  const f = cfg.finops;
+  const hasBudget = f.aiBudgetUsd !== undefined || f.cloudBudget !== undefined;
+  const apiProviders = (['digitalocean', 'azure'] as const).filter(k => !!cfg.infra[k]);
+  if (!f.cloudBilling && !hasBudget) out.push({ id: 'finops', label: 'FinOps', state: 'off', detail: 'off (set FINOPS_CLOUD_BILLING=on or a budget to turn it on)' });
+  else if (f.cloudBilling && !apiProviders.length && !cfg.infra.heroku) {
+    out.push({ id: 'finops', label: 'FinOps', state: 'warn', detail: 'FINOPS_CLOUD_BILLING is on but no infra provider is configured', hint: 'set DIGITALOCEAN_TOKEN or the AZURE_* variables' });
+  } else {
+    const parts = [...apiProviders, ...(cfg.infra.heroku ? ['heroku (manual only)'] : [])];
+    out.push({ id: 'finops', label: 'FinOps', state: 'ok', detail: f.cloudBilling ? `cloud billing on: ${parts.join(', ') || 'none'}` : 'AI cost and budgets only (cloud billing off)' });
+  }
+
+  const a = cfg.office.approvals;
+  if (!a.enabled) out.push({ id: 'approvals', label: 'Phone approvals', state: 'off', detail: 'off (OFFICE_APPROVALS=on turns it on)' });
+  else if (!cfg.office.enabled || !a.channelId) {
+    out.push({ id: 'approvals', label: 'Phone approvals', state: 'error', detail: !cfg.office.enabled ? 'needs the office on (OFFICE_ENABLED)' : 'OFFICE_APPROVALS_CHANNEL_ID is not set', hint: 'use a private channel for the approvals' });
+  } else if (cfg.office.channels.some(c => c.id === a.channelId)) {
+    out.push({ id: 'approvals', label: 'Phone approvals', state: 'warn', detail: 'the approvals channel is also in OFFICE_CHANNELS (the router would read its own messages)', hint: 'use a separate private channel' });
+  } else out.push({ id: 'approvals', label: 'Phone approvals', state: 'ok', detail: 'owner reactions on a private channel' });
+
+  if (env.TLDECK_IN_CONTAINER === '1') {
+    out.push(!cfg.github.token
+      ? { id: 'container', label: 'Container', state: 'warn', detail: 'no GITHUB_TOKEN and no gh CLI in the image; agent runs need the claude CLI on the host', hint: 'set GITHUB_TOKEN' }
+      : { id: 'container', label: 'Container', state: 'ok', detail: 'agent runs need the claude CLI on the host' });
+  }
+  return out;
+}
+
 export async function runDoctor(cfg: Config, opts: DoctorOptions = {}): Promise<DoctorCheck[]> {
   const env = opts.env ?? process.env;
   const out: DoctorCheck[] = [nodeCheck(rootEngines(), opts.nodeVersion ?? process.version)];
@@ -228,6 +275,7 @@ export async function runDoctor(cfg: Config, opts: DoctorOptions = {}): Promise<
   if (opts.online) out.push(...await onlineChecks(cfg));
   out.push(...officeChecks(cfg, env));
   out.push(...processSignalChecks(cfg));
+  out.push(...r3Checks(cfg, env));
   return out;
 }
 

@@ -10,6 +10,7 @@ import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
 import { EmptyState, Pill } from '@/components/common';
 import { durDays, durOrDash, pct, Tile } from '@/features/metrics/shared';
+import { LearningSection } from '@/features/learning/learning-section';
 import { fetchWeeklyMarkdown, useAdoptProposal, useWeeklyReport, type FollowUpVerdict, type KaizenProposal, type WeeklyReport } from '@/hooks/use-report';
 import { STATUS_META, type DeployStatus } from '@/lib/board-types';
 import { dur, fmtDay } from '@/lib/format';
@@ -186,6 +187,8 @@ function Body({ r, goTo }: { r: WeeklyReport; goTo: (v: Go) => void }) {
           <div className="grid gap-3 md:grid-cols-3">{r.proposals.map(p => <ProposalCard key={p.id} proposal={p} week={r.week} />)}</div>
         )}
       </Section>
+
+      <LearningSection learning={r.learning} />
 
       {r.followups.length > 0 && (
         <Section title={t('Follow-up of adopted proposals')}>

@@ -18,6 +18,11 @@ export interface FollowUp {
   decisionId: string; title: string; week: string; proposalId: string; metric: string;
   baseline: number | null; current: number | null; unit: 'ms' | 'ratio' | 'count'; verdict: FollowUpVerdict;
 }
+export interface LearningTheme {
+  theme: string; score: number; evidence: { findings: number; incidents: number; lessons: number };
+  trend: 'up' | 'down' | 'same' | 'new'; examples: string[]; topics: string[];
+}
+export interface LearningSummary { windowDays: number; themes: LearningTheme[] }
 export interface WeeklyReport {
   week: string; weekEnd: string; generatedAt: string;
   deliveries: Array<{ key: string; title: string; deployDate: string }>;
@@ -32,6 +37,7 @@ export interface WeeklyReport {
   decisions: { alerts: { open: number; overdue: number; stale: number; dueSoon: number }; open: DecisionBrief[] };
   proposals: KaizenProposal[];
   followups: FollowUp[];
+  learning?: LearningSummary;
 }
 
 export const useWeeklyReport = (week: string | undefined) => useQuery({

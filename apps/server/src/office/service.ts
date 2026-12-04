@@ -30,7 +30,7 @@ type Mask = (s: string) => { text: string; total?: number };
 type Log = Pick<FastifyBaseLogger, 'warn' | 'error'>;
 
 export type OfficeReader = Pick<ChatSource, 'messagesSince'>;
-export type OfficeWriter = Pick<OfficeDiscord, 'me' | 'getMessage' | 'react' | 'startThread' | 'send' | 'sendAsPersona' | 'reactionUsers'>;
+export type OfficeWriter = Pick<OfficeDiscord, 'me' | 'getMessage' | 'react' | 'startThread' | 'send' | 'sendAsPersona' | 'reactionUsers' | 'editMessage' | 'reactionCounts'>;
 export type OfficeRun = (spec: RunSpec, onEvent: (e: RunEvent) => void) => RunHandle;
 
 export interface OfficeDeps { reader?: OfficeReader; writer?: OfficeWriter; run?: OfficeRun; now?: () => number }
@@ -99,6 +99,11 @@ export class OfficeService {
 
   private get o() { return this.cfg.office; }
   private channelIds(): string[] { return [...new Set(this.o.channels.map(c => c.id))]; }
+  /** Channels the office may write to: its own plus the phone-approvals channel when that is on. */
+  private writableChannelIds(): string[] {
+    const a = this.o.approvals;
+    return [...new Set([...this.channelIds(), ...(a.enabled && a.channelId ? [a.channelId] : [])])];
+  }
 
   /** Why the office cannot run, or undefined. */
   private offReason(): string | undefined {
@@ -118,7 +123,7 @@ export class OfficeService {
     try {
       await this.store.connect();
       const token = this.cfg.discord.token;
-      this.writer ??= new OfficeDiscord(token!, new Set(this.channelIds()));
+      this.writer ??= new OfficeDiscord(token!, new Set(this.writableChannelIds()));
       this.reader ??= discordChat(token!, this.cfg.discord.guildId);
       await this.ledgerRepo.failOrphans();
       this.reloadRoster();
@@ -485,20 +490,29 @@ export class OfficeService {
   }
 
   /** false when the agent is not in the roster. */
-  async pause(id: string, paused: boolean): Promise<boolean> {
+  async pause(id: string, paused: boolean, via: 'deck' | 'chat' = 'deck'): Promise<boolean> {
     if (!this.roster.cards.some(c => c.id === id)) return false;
     await this.stateRepo.set(`agent:${id}`, { paused });
-    await this.audit.append({ agentId: id, kind: paused ? 'paused' : 'resumed', actor: 'owner', detail: paused ? 'paused from the deck' : 'resumed from the deck' });
+    await this.audit.append({ agentId: id, kind: paused ? 'paused' : 'resumed', actor: 'owner', detail: `${paused ? 'paused from the deck' : 'resumed from the deck'}${via === 'chat' ? ' (via chat)' : ''}` });
     return true;
   }
 
   needs(status: 'open' | 'resolved'): Promise<NeedsItem[]> { return this.needsRepo.list(status); }
 
-  async resolve(id: string, resolution: 'done' | 'dismissed'): Promise<NeedsItem | null> {
+  async resolve(id: string, resolution: 'done' | 'dismissed', via: 'deck' | 'chat' = 'deck'): Promise<NeedsItem | null> {
     const item = await this.needsRepo.resolve(id, resolution);
-    if (item) await this.audit.append({ agentId: item.agentId, ledgerId: item.ledgerId, kind: `needs_${resolution}`, actor: 'owner', detail: item.title });
+    if (item) await this.audit.append({ agentId: item.agentId, ledgerId: item.ledgerId, kind: `needs_${resolution}`, actor: 'owner', detail: `${item.title}${via === 'chat' ? ' (via chat)' : ''}` });
     return item;
   }
+
+  /** The Discord writer, only while the office is running (used by the phone approvals). */
+  chatWriter(): OfficeWriter | undefined { return this.state === 'on' ? this.writer : undefined; }
+
+  /** The bot's own chat user id ('' until the office started). */
+  botId(): string { return this.botUserId; }
+
+  /** Ids of the agents in the roster. */
+  agentIds(): string[] { return this.roster.cards.map(c => c.id); }
 
   ledger(limit: number, agentId?: string): Promise<LedgerEntry[]> { return this.ledgerRepo.recent(limit, agentId); }
 }

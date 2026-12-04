@@ -4,6 +4,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { EmptyState, Pill, type Tone } from '@/components/common';
 import { useSlo, type SloItem } from '@/hooks/use-slo';
 import { locale, serverText, t } from '@/lib/i18n';
+import { ServiceChips } from '@/features/catalog/service-chips';
 import { Tile } from './shared';
 
 const num = (x: number) => x.toLocaleString(locale(), { maximumFractionDigits: 1 });
@@ -26,6 +27,7 @@ function SloRow({ i }: { i: SloItem }) {
     <li className="space-y-2 px-4 py-3">
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-sm font-medium">{i.name}</span>
+        <ServiceChips services={i.service ? [i.service] : []} />
         <span className="text-xs text-muted-foreground tabular-nums">{t('{objective}% in {days} days', { objective: num(i.objective), days: i.windowDays })}</span>
         <span className="text-[11px] text-muted-foreground">· {sourceLabel}</span>
         <div className="ml-auto flex items-center gap-1.5">

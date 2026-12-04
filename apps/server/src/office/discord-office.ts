@@ -22,6 +22,9 @@ const Msg = z.object({
   author: z.object({ id: z.string(), username: z.string().optional(), bot: z.boolean().optional() }),
 });
 export type OfficeMessage = z.infer<typeof Msg>;
+const Reactions = z.object({
+  reactions: z.array(z.object({ emoji: z.object({ name: z.string().nullable().optional() }), count: z.number() })).default([]),
+});
 const Channel = z.object({ id: z.string() });
 const User = z.object({ id: z.string(), username: z.string().optional() });
 
@@ -133,6 +136,23 @@ export class OfficeDiscord {
       await this.call('POST', `${webhookUrl}?wait=true&thread_id=${encodeURIComponent(threadId)}`, payload, false),
     );
     return { id: m.id };
+  }
+
+  /** Edits a message the bot sent (allowed channels only); still never pings anyone. */
+  async editMessage(channelId: string, messageId: string, content: string): Promise<void> {
+    this.assertWritable(channelId);
+    await this.call(
+      'PATCH',
+      `${API}/channels/${channelId}/messages/${messageId}`,
+      { content, allowed_mentions: NO_MENTIONS },
+      true,
+    );
+  }
+
+  /** Reaction counts of a message (the `Msg` schema drops them, so this parses them on its own). */
+  async reactionCounts(channelId: string, messageId: string): Promise<Array<{ emoji: string; count: number }>> {
+    const m = Reactions.parse(await this.call('GET', `${API}/channels/${channelId}/messages/${messageId}`, undefined, true));
+    return m.reactions.map(r => ({ emoji: r.emoji.name ?? '', count: r.count })).filter(r => r.emoji);
   }
 
   async reactionUsers(channelId: string, messageId: string, emoji: string): Promise<string[]> {

@@ -51,6 +51,16 @@ import { flowRoutes } from './routes/flow.js';
 import { ciRoutes } from './routes/ci.js';
 import { sloRoutes } from './routes/slo.js';
 import { attentionRoutes } from './routes/attention.js';
+import { CatalogService } from './catalog/service.js';
+import { DepsService } from './deps/service.js';
+import { FinOpsService } from './finops/service.js';
+import { LearningService } from './learning/service.js';
+import { ApprovalsService } from './approvals/service.js';
+import { catalogRoutes } from './routes/catalog.js';
+import { depsRoutes } from './routes/deps.js';
+import { finopsRoutes } from './routes/finops.js';
+import { learningRoutes } from './routes/learning.js';
+import { approvalsRoutes } from './routes/approvals.js';
 
 export interface AppDeps { config: Config; store?: DeckStore; serveWeb?: boolean; startSync?: boolean }
 
@@ -118,11 +128,16 @@ export async function buildApp({ config, store = new DeckStore(config.mongo), se
 
   const risk = new RiskService(config, store, sync, featMaps, mask, app.log, gh);
   const merge = new MergeService(config, store, gh, mask, app.log, hub, () => void sync.run());
-  const trace = new TraceService(config, store);
+  const catalog = new CatalogService(config, mask, app.log);
+  const trace = new TraceService(config, store, catalog);
   const flow = new FlowService(config, store, hub);
   const ci = new CiService(config, store, gh, hub, mask, app.log);
   const slo = new SloService(config, store, hub, mask, app.log);
-  const report = new ReportService(config, store, hub, { risk, flow, ci, slo, infra });
+  const deps = new DepsService(config, store, gh, hub, mask, app.log, { catalog, ci });
+  const finops = new FinOpsService(config, store, hub, mask, app.log);
+  const learning = new LearningService(config, store, mask);
+  const approvals = new ApprovalsService(config, store, office, merge, mask, app.log);
+  const report = new ReportService(config, store, hub, { risk, flow, ci, slo, infra, learning });
   await app.register(riskRoutes, { risk, store });
   await app.register(mergeRoutes, { merge });
   await app.register(traceRoutes, { trace });
@@ -130,7 +145,12 @@ export async function buildApp({ config, store = new DeckStore(config.mongo), se
   await app.register(flowRoutes, { flow });
   await app.register(ciRoutes, { ci });
   await app.register(sloRoutes, { slo });
-  await app.register(attentionRoutes, { sources: [risk, merge, flow, ci, slo] });
+  await app.register(catalogRoutes, { catalog });
+  await app.register(depsRoutes, { deps });
+  await app.register(finopsRoutes, { finops });
+  await app.register(learningRoutes, { learning });
+  await app.register(approvalsRoutes, { approvals });
+  await app.register(attentionRoutes, { sources: [risk, merge, flow, ci, slo, catalog, deps, finops] });
 
   const agents = new AgentService(config, store, gh, featMaps, mask, app.log);
   await app.register(runsRoutes, { agents });
@@ -146,12 +166,14 @@ export async function buildApp({ config, store = new DeckStore(config.mongo), se
       if (!config.demo.on) {
         dispatcher.start(); void office.start();
         risk.start(); flow.start(); ci.start(); slo.start(); report.start();
+        deps.start(); finops.start(); approvals.start();
         webhooks = await startWebhooks(config, { sync, infra, office, ci, log: app.log });
       }
     });
     app.addHook('onClose', async () => {
       sync.stop(); infra.stop(); notifier.stop(); dispatcher.stop(); office.stop();
       risk.stop(); flow.stop(); ci.stop(); slo.stop(); report.stop();
+      deps.stop(); finops.stop(); approvals.stop();
       await webhooks?.close();
     });
   }

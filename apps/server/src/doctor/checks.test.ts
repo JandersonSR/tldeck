@@ -63,3 +63,53 @@ describe('runDoctor', () => {
     expect(find(checks, 'office-mcp')?.state).toBe('error');
   });
 });
+
+describe('runDoctor (R3 checks)', () => {
+  const catalogFile = (content: string) => { const f = path.join(tmp(), 'catalog.json'); fs.writeFileSync(f, content); return f; };
+  const svc = (id: string, extra: Record<string, unknown> = {}) => ({ id, name: id, repos: [`org/${id}`], owner: { team: 'platform' }, ...extra });
+
+  it('catalog: off, error, warn and ok', async () => {
+    expect(find(await runDoctor(cfgOf({}), { env: {} }), 'catalog')?.state).toBe('off');
+    expect(find(await runDoctor(cfgOf({ CATALOG_FILE: path.join(tmp(), 'missing.json') }), { env: {} }), 'catalog')?.state).toBe('error');
+    expect(find(await runDoctor(cfgOf({ CATALOG_FILE: catalogFile('{ nope') }), { env: {} }), 'catalog')?.state).toBe('error');
+    const warn = catalogFile(JSON.stringify({ services: [svc('a', { dependsOn: ['b'] }), svc('b', { dependsOn: ['a'] })] }));
+    expect(find(await runDoctor(cfgOf({ CATALOG_FILE: warn }), { env: {} }), 'catalog')?.state).toBe('warn');
+    const ok = catalogFile(JSON.stringify({ services: [svc('a'), svc('b')] }));
+    const c = find(await runDoctor(cfgOf({ CATALOG_FILE: ok }), { env: {} }), 'catalog')!;
+    expect(c.state).toBe('ok');
+    expect(c.detail).toBe('2 services, 2 repos');
+  });
+
+  it('deps: off without GitHub, ok with it', async () => {
+    expect(find(await runDoctor(cfgOf({}), { env: {} }), 'deps')?.state).toBe('off');
+    const d = find(await runDoctor(cfgOf({ GITHUB_TOKEN: 'ghp_FICTIONALTOKEN1234567890' }), { env: {} }), 'deps')!;
+    expect(d.state).toBe('ok');
+    expect(d.detail).toContain('read-only');
+  });
+
+  it('finops: off, warn without a provider, ok listing providers (no values)', async () => {
+    expect(find(await runDoctor(cfgOf({}), { env: {} }), 'finops')?.state).toBe('off');
+    expect(find(await runDoctor(cfgOf({ FINOPS_CLOUD_BILLING: 'on' }), { env: {} }), 'finops')?.state).toBe('warn');
+    const checks = await runDoctor(cfgOf({ FINOPS_CLOUD_BILLING: 'on', DIGITALOCEAN_TOKEN: 'do-secret-token', HEROKU_API_KEY: 'heroku-secret' }), { env: {} });
+    const f = find(checks, 'finops')!;
+    expect(f.state).toBe('ok');
+    expect(f.detail).toContain('digitalocean');
+    expect(f.detail).toContain('heroku (manual only)');
+    expect(JSON.stringify(checks)).not.toContain('do-secret-token');
+  });
+
+  it('approvals: off, error, warn and ok', async () => {
+    const office = { OFFICE_ENABLED: '1', OFFICE_OWNER_CHAT_USER_ID: '1', OFFICE_AGENTS_DIR: tmp(), OFFICE_MCP_CONFIG: path.join(tmp(), 'mcp.json') };
+    expect(find(await runDoctor(cfgOf({}), { env: {} }), 'approvals')?.state).toBe('off');
+    expect(find(await runDoctor(cfgOf({ OFFICE_APPROVALS: 'on' }), { env: {} }), 'approvals')?.state).toBe('error');
+    expect(find(await runDoctor(cfgOf({ ...office, OFFICE_APPROVALS: 'on' }), { env: {} }), 'approvals')?.state).toBe('error');
+    expect(find(await runDoctor(cfgOf({ ...office, OFFICE_APPROVALS: 'on', OFFICE_APPROVALS_CHANNEL_ID: 'C9', OFFICE_CHANNELS: 'support=C9' }), { env: {} }), 'approvals')?.state).toBe('warn');
+    expect(find(await runDoctor(cfgOf({ ...office, OFFICE_APPROVALS: 'on', OFFICE_APPROVALS_CHANNEL_ID: 'C9', OFFICE_CHANNELS: 'support=C1' }), { env: {} }), 'approvals')?.state).toBe('ok');
+  });
+
+  it('container: only with TLDECK_IN_CONTAINER=1, warns without a token', async () => {
+    expect(find(await runDoctor(cfgOf({}), { env: {} }), 'container')).toBeUndefined();
+    expect(find(await runDoctor(cfgOf({}), { env: { TLDECK_IN_CONTAINER: '1' } }), 'container')?.state).toBe('warn');
+    expect(find(await runDoctor(cfgOf({ GITHUB_TOKEN: 'ghp_FICTIONALTOKEN1234567890' }), { env: { TLDECK_IN_CONTAINER: '1' } }), 'container')?.state).toBe('ok');
+  });
+});

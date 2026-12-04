@@ -3,7 +3,7 @@
 import { decisionAlerts, OPEN_DECISION, type Decision, type DecisionAlerts } from '../domain/decisions.js';
 import { computeDora, type Dora, type DoraIssue } from '../domain/dora.js';
 import type { Incident } from '../domain/incidents.js';
-import type { CiSummary, FlowHealthSummary, RiskSummary, SloSummary } from '../insights/contracts.js';
+import type { CiSummary, FlowHealthSummary, LearningSummary, RiskSummary, SloSummary } from '../insights/contracts.js';
 import type { FollowUpVerdict, KaizenProposal } from './kaizen.js';
 import { shiftWeek, sundayOf, weekBounds, weekLastInstant } from './week.js';
 
@@ -31,6 +31,7 @@ export interface WeeklyReport {
   decisions: { alerts: DecisionAlerts; open: DecisionBrief[] };
   proposals: KaizenProposal[];
   followups: FollowUp[];
+  learning?: LearningSummary;
 }
 
 export interface WeeklyInput {
@@ -38,6 +39,7 @@ export interface WeeklyInput {
   prs: DoraIssue[]; incidents: Array<Incident & { _id?: unknown }>; decisions: Array<Decision & { _id?: unknown }>;
   risk: RiskSummary; flow: FlowHealthSummary; ci: CiSummary; slo: SloSummary;
   proposals: KaizenProposal[]; followups: FollowUp[];
+  learning?: LearningSummary;
 }
 
 const brief = (d: Dora): DoraBrief => ({
@@ -90,5 +92,6 @@ export function buildWeekly(input: WeeklyInput): WeeklyReport {
     decisions: { alerts: decisionAlerts(input.decisions, today), open: openBrief },
     proposals: input.proposals.slice(0, 3),
     followups: input.followups,
+    ...(input.learning ? { learning: input.learning } : {}),
   };
 }

@@ -20,6 +20,7 @@ import {
   SEVERITIES, useDeleteIncident, useIncidents, useSaveIncident,
   type Incident, type IncidentAction, type IncidentStatus, type PostmortemStatus, type Severity,
 } from '@/hooks/use-staff';
+import { ServiceChips } from '@/features/catalog/service-chips';
 import { api } from '@/lib/api';
 import { ago, dur, fmtDay } from '@/lib/format';
 import { getLang, k, t } from '@/lib/i18n';
@@ -191,6 +192,7 @@ function IncidentDetail({ incident, onDeleted }: { incident: Incident; onDeleted
           <div className="space-y-3">
             <Field label={k('Affected services (comma separated)')}>
               <Input value={d.services.join(', ')} onChange={e => up({ services: e.target.value.split(',').map(x => x.trim()).filter(Boolean) })} />
+              <ServiceChips services={d.services} />
             </Field>
             <div className="grid grid-cols-2 gap-3">
               <Field label={k('PRs/issues that caused it (one per line)')}><Textarea value={d.causeChanges.join('\n')} onChange={e => up({ causeChanges: lines(e.target.value) })} rows={2} className="font-mono text-[11px]" /></Field>

@@ -10,9 +10,11 @@ import { DEFAULT_FAILURE_RE } from './domain/dora.js';
 import { parseNotifyRules, type NotifyRules } from './domain/activities.js';
 
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+/** Where .env, the catalog, the SLO file and the office folders are resolved from (TLDECK_CONFIG_ROOT, default = REPO_ROOT). */
+export const CONFIG_ROOT = path.resolve(process.env.TLDECK_CONFIG_ROOT?.trim() || REPO_ROOT);
 
 /** Loads the root .env without overwriting variables already set in the process. */
-export function loadDotEnv(file = path.join(REPO_ROOT, '.env')): void {
+export function loadDotEnv(file = path.join(CONFIG_ROOT, '.env')): void {
   if (!fs.existsSync(file)) return;
   try { process.loadEnvFile(file); } catch { /* .env inválido: segue só com o ambiente */ }
 }
@@ -188,6 +190,24 @@ const EnvSchema = z.object({
   WEBHOOKS_GITHUB_SECRET: optStr,
   WEBHOOKS_SECRET: optStr,
   WEBHOOKS_SIG_HEADER: z.preprocess(empty, z.string().trim().toLowerCase().default('x-tldeck-signature')),
+  CATALOG_FILE: optStr,
+  DEPS_POLL_MIN: intWithDefault(360, 60, 1440),
+  DEPS_WARN_SEVERITY: z.preprocess(empty, z.enum(['critical', 'high', 'medium', 'low']).default('high')),
+  DEPS_RELEASE_STALE_DAYS: intWithDefault(180, 7, 3650),
+  FINOPS_CLOUD_BILLING: z.preprocess(empty, z.enum(['on', 'off']).default('off')),
+  FINOPS_AI_BUDGET_USD_MONTH: z.preprocess(empty, z.coerce.number().min(0).optional()),
+  FINOPS_CLOUD_BUDGET_MONTH: z.preprocess(empty, z.coerce.number().min(0).optional()),
+  FINOPS_CURRENCY: z.preprocess(empty, z.string().trim().regex(/^[A-Z]{3}$/).default('USD')),
+  FINOPS_ALERT_PCTS: z.preprocess(empty, z.string().trim().default('80,100')),
+  FINOPS_MANUAL_COSTS: optStr,
+  FINOPS_POLL_HOURS: intWithDefault(6, 1, 48),
+  AZURE_COST_API_VERSION: z.preprocess(empty, z.string().trim().default('2023-03-01')),
+  OFFICE_APPROVALS: z.preprocess(empty, z.enum(['on', 'off']).default('off')),
+  OFFICE_APPROVALS_CHANNEL_ID: optStr,
+  OFFICE_APPROVALS_TTL_HOURS: intWithDefault(24, 1, 168),
+  OFFICE_APPROVALS_MERGE_READY: z.preprocess(empty, z.enum(['on', 'off']).default('on')),
+  LEARNING_WINDOW_DAYS: intWithDefault(90, 14, 365),
+  LEARNING_MIN_EVIDENCE: intWithDefault(3, 1, 100),
 });
 
 export const SKILL_ROLES = ['review', 'reviewInbox', 'daily', 'dailyDigest'] as const;
@@ -275,6 +295,8 @@ export interface Config {
     debriefInbox?: string | undefined; digestTimes: string[];
     maxRunsPerAgentDay?: number | undefined; maxUsdPerAgentMonth?: number | undefined;
     engine: 'session' | 'api'; ledgerDays: number; auditDays: number; pollSec: number;
+    /** Approve from the phone: owner reactions on a private channel (polled over REST). Off by default. */
+    approvals: { enabled: boolean; channelId: string | undefined; ttlHours: number; mergeReady: boolean };
   };
   /** Review routing by risk: critical path globs and score thresholds. */
   risk: { criticalPaths: string[]; highScore: number; mediumScore: number; hotMinPrs: number; newAuthorPrs: number };
@@ -292,6 +314,18 @@ export interface Config {
   slo: { file: string | undefined; pollMin: number; freezeAt: number; prometheus: { url: string; token: string | undefined } | undefined };
   /** Inbound webhooks: second listener on 127.0.0.1 (undefined port = off). */
   webhooks: { port: number | undefined; githubSecret: string | undefined; secret: string | undefined; sigHeader: string };
+  /** Service catalog file (undefined = off). */
+  catalog: { file: string | undefined };
+  /** Dependency and secret-scanning health (read-only). */
+  deps: { pollMin: number; warnSeverity: 'critical' | 'high' | 'medium' | 'low'; releaseStaleDays: number };
+  /** FinOps: AI cost from the deck itself; cloud billing is read-only and opt-in. */
+  finops: {
+    cloudBilling: boolean; aiBudgetUsd?: number | undefined; cloudBudget?: number | undefined; currency: string; alertPcts: number[];
+    manual: Array<{ label: string; amount: number }>;
+    pollHours: number; azureApiVersion: string;
+  };
+  /** Learning themes (by theme, never by person). */
+  learning: { windowDays: number; minEvidence: number };
 }
 
 /** Test/build commands the agent may run in the worktree (prefixes; the rest is denied). */
@@ -368,7 +402,7 @@ function parseConfigRaw(env: NodeJS.ProcessEnv): Config {
       skillsKit: e.SKILLS_KIT_PATH,
       worktrees: e.WORKTREES_DIR ?? path.join(os.homedir(), '.agent-board', 'worktrees'),
       repos: pairs(e.REPOS, ';', '=').map(p => ({ slug: p.key, path: p.value })),
-      reposRoot: e.REPOS_ROOT ?? path.dirname(REPO_ROOT),
+      reposRoot: e.REPOS_ROOT ?? path.dirname(CONFIG_ROOT),
       runs: path.join(os.homedir(), '.agent-board', 'runs'),
     },
     limits: {
@@ -422,11 +456,11 @@ function parseConfigRaw(env: NodeJS.ProcessEnv): Config {
     office: {
       enabled: /^(1|true|yes)$/i.test(e.OFFICE_ENABLED ?? ''),
       ownerId: e.OFFICE_OWNER_CHAT_USER_ID ?? e.DISCORD_MY_USER_ID,
-      agentsDir: path.resolve(REPO_ROOT, e.OFFICE_AGENTS_DIR ?? path.join('office', 'local', 'agentes')),
-      mcpConfigFile: path.resolve(REPO_ROOT, e.OFFICE_MCP_CONFIG ?? path.join('office', 'local', 'mcp.json')),
+      agentsDir: path.resolve(CONFIG_ROOT, e.OFFICE_AGENTS_DIR ?? path.join('office', 'local', 'agentes')),
+      mcpConfigFile: path.resolve(CONFIG_ROOT, e.OFFICE_MCP_CONFIG ?? path.join('office', 'local', 'mcp.json')),
       channels: pairs(e.OFFICE_CHANNELS, ';', '=').map(p => ({ role: p.key, id: p.value })),
       personaWebhooks: pairs(e.OFFICE_PERSONA_WEBHOOKS, ';', '=').map(p => ({ role: p.key, url: p.value })),
-      debriefInbox: e.OFFICE_DEBRIEF_INBOX ? path.resolve(REPO_ROOT, e.OFFICE_DEBRIEF_INBOX) : undefined,
+      debriefInbox: e.OFFICE_DEBRIEF_INBOX ? path.resolve(CONFIG_ROOT, e.OFFICE_DEBRIEF_INBOX) : undefined,
       digestTimes: e.OFFICE_DIGEST_TIMES === undefined ? ['09:00', '13:00', '17:00'] : list(e.OFFICE_DIGEST_TIMES).filter(t => /^([01]\d|2[0-3]):[0-5]\d$/.test(t)),
       maxRunsPerAgentDay: e.OFFICE_MAX_RUNS_PER_AGENT_DAY,
       maxUsdPerAgentMonth: e.OFFICE_MAX_USD_PER_AGENT_MONTH,
@@ -434,6 +468,10 @@ function parseConfigRaw(env: NodeJS.ProcessEnv): Config {
       ledgerDays: e.OFFICE_LEDGER_DAYS,
       auditDays: e.OFFICE_AUDIT_DAYS,
       pollSec: e.OFFICE_POLL_SEC,
+      approvals: {
+        enabled: e.OFFICE_APPROVALS === 'on', channelId: e.OFFICE_APPROVALS_CHANNEL_ID,
+        ttlHours: e.OFFICE_APPROVALS_TTL_HOURS, mergeReady: e.OFFICE_APPROVALS_MERGE_READY === 'on',
+      },
     },
     risk: {
       criticalPaths: list(e.RISK_CRITICAL_PATHS, ';'), highScore: e.RISK_HIGH_SCORE, mediumScore: e.RISK_MEDIUM_SCORE,
@@ -454,12 +492,25 @@ function parseConfigRaw(env: NodeJS.ProcessEnv): Config {
       failRateWarn: e.CI_FAIL_RATE_WARN, flakyWarn: e.CI_FLAKY_WARN,
     },
     slo: {
-      file: e.SLO_FILE ? path.resolve(REPO_ROOT, e.SLO_FILE) : undefined, pollMin: e.SLO_POLL_MIN, freezeAt: e.SLO_FREEZE_AT,
+      file: e.SLO_FILE ? path.resolve(CONFIG_ROOT, e.SLO_FILE) : undefined, pollMin: e.SLO_POLL_MIN, freezeAt: e.SLO_FREEZE_AT,
       prometheus: e.PROMETHEUS_URL ? { url: e.PROMETHEUS_URL.replace(/\/+$/, ''), token: e.PROMETHEUS_TOKEN } : undefined,
     },
     webhooks: {
       port: webhooksPort, githubSecret: e.WEBHOOKS_GITHUB_SECRET, secret: e.WEBHOOKS_SECRET, sigHeader: e.WEBHOOKS_SIG_HEADER,
     },
+    catalog: { file: e.CATALOG_FILE ? path.resolve(CONFIG_ROOT, e.CATALOG_FILE) : undefined },
+    deps: { pollMin: e.DEPS_POLL_MIN, warnSeverity: e.DEPS_WARN_SEVERITY, releaseStaleDays: e.DEPS_RELEASE_STALE_DAYS },
+    finops: {
+      cloudBilling: e.FINOPS_CLOUD_BILLING === 'on',
+      aiBudgetUsd: e.FINOPS_AI_BUDGET_USD_MONTH, cloudBudget: e.FINOPS_CLOUD_BUDGET_MONTH,
+      currency: e.FINOPS_CURRENCY,
+      alertPcts: list(e.FINOPS_ALERT_PCTS).map(Number).filter(n => Number.isInteger(n) && n >= 1 && n <= 500),
+      manual: pairs(e.FINOPS_MANUAL_COSTS, ';', '=')
+        .map(p => ({ label: p.key, amount: Number(p.value) }))
+        .filter(m => m.label && Number.isFinite(m.amount) && m.amount >= 0),
+      pollHours: e.FINOPS_POLL_HOURS, azureApiVersion: e.AZURE_COST_API_VERSION,
+    },
+    learning: { windowDays: e.LEARNING_WINDOW_DAYS, minEvidence: e.LEARNING_MIN_EVIDENCE },
   };
 }
 
@@ -472,7 +523,9 @@ export function demoConfig(c: Config): Config {
     github: { ...c.github, token: undefined, org: undefined },
     discord: { ...c.discord, token: undefined },
     slack: { ...c.slack, token: undefined },
-    office: { ...c.office, enabled: false },
+    office: { ...c.office, enabled: false, approvals: { ...c.office.approvals, enabled: false } },
+    catalog: { file: undefined },
+    finops: { ...c.finops, cloudBilling: false },
     trackers: {},
     infra: { ...c.infra, digitalocean: undefined, heroku: undefined, azure: undefined, grafana: undefined, issabel: undefined },
     paths: { ...c.paths, featMaps: [] },

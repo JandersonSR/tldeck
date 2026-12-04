@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseConfig } from './config.js';
+import { CONFIG_ROOT, parseConfig, REPO_ROOT } from './config.js';
 
 describe('parseConfig', () => {
   it('applies the default limits and port', () => {
@@ -140,5 +140,32 @@ describe('parseConfig', () => {
 
   it('refuses limits out of range', () => {
     expect(() => parseConfig({ MAX_CONCURRENT_SESSIONS: '99' })).toThrow();
+  });
+});
+
+describe('parseConfig (R3 base)', () => {
+  it('billing and phone approvals are off by default', () => {
+    const c = parseConfig({});
+    expect(c.finops.cloudBilling).toBe(false);
+    expect(c.office.approvals.enabled).toBe(false);
+    expect(c.office.approvals.mergeReady).toBe(true);
+    expect(c.finops.alertPcts).toEqual([80, 100]);
+    expect(c.catalog.file).toBeUndefined();
+  });
+
+  it('keeps only valid manual costs', () => {
+    expect(parseConfig({ FINOPS_MANUAL_COSTS: 'do=12.5;x=abc' }).finops.manual).toEqual([{ label: 'do', amount: 12.5 }]);
+  });
+
+  it('CONFIG_ROOT defaults to REPO_ROOT', () => {
+    expect(process.env.TLDECK_CONFIG_ROOT).toBeUndefined();
+    expect(CONFIG_ROOT).toBe(REPO_ROOT);
+  });
+
+  it('the demo turns billing and approvals off', () => {
+    const c = parseConfig({ DEMO: '1', FINOPS_CLOUD_BILLING: 'on', OFFICE_APPROVALS: 'on', CATALOG_FILE: 'catalog.json' });
+    expect(c.finops.cloudBilling).toBe(false);
+    expect(c.office.approvals.enabled).toBe(false);
+    expect(c.catalog.file).toBeUndefined();
   });
 });

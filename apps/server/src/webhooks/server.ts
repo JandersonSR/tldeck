@@ -8,10 +8,10 @@ import type { Log } from '../insights/contracts.js';
 import type { InfraService } from '../infra/service.js';
 import type { OfficeService } from '../office/service.js';
 import type { SyncService } from '../sync/service.js';
+import { listenHost } from '../http/security.js';
 
 export interface WebhooksDeps { sync: SyncService; infra: InfraService; office: OfficeService; ci: CiService; log: Log }
 
-const HOST = '127.0.0.1';
 const DEBOUNCE_MS = 10_000;
 const MAX_DELIVERIES = 1000;
 const RATE_PER_MIN = 60;
@@ -105,6 +105,6 @@ export async function startWebhooks(cfg: Config, deps: WebhooksDeps): Promise<{ 
     deps.log.warn({}, 'webhooks: port set but no secret configured; every route answers 404');
   }
   const app = createWebhooksApp(cfg, deps);
-  await app.listen({ host: HOST, port });
+  await app.listen({ host: listenHost(), port });
   return { close: async () => { app.stopTimers(); await app.close(); } };
 }

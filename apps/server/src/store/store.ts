@@ -11,6 +11,7 @@ export const OWN_COLLECTIONS = [
   'deck_incidents', 'deck_decisions', 'deck_initiatives', 'deck_evals', 'deck_events', 'deck_activities', 'deck_agent_requests',
   'deck_office_ledger', 'deck_office_audit', 'deck_office_needs', 'deck_office_state',
   'deck_pr_risk', 'deck_merge_audit', 'deck_reports',
+  'deck_deps_health', 'deck_costs', 'deck_office_approvals',
 ] as const;
 export type OwnCollection = (typeof OWN_COLLECTIONS)[number];
 
@@ -105,6 +106,7 @@ export class DeckStore {
       this.collection('deck_runs').createIndexes([
         { key: { itemKey: 1, startedAt: -1 }, name: 'item_started' },
         { key: { status: 1 }, name: 'status' },
+        { key: { startedAt: -1 }, name: 'started' },
       ]),
       this.collection('deck_prs').createIndexes([
         { key: { status: 1, deployDate: 1 }, name: 'status_deploy' },
@@ -128,6 +130,7 @@ export class DeckStore {
         { key: { agentId: 1, createdAt: -1 }, name: 'agent_created' },
         { key: { 'origin.messageId': 1 }, name: 'origin_message' },
         { key: { status: 1 }, name: 'status' },
+        { key: { createdAt: -1 }, name: 'created' },
       ]),
       this.collection('deck_office_audit').createIndexes([{ key: { at: -1 }, name: 'at' }, { key: { agentId: 1, at: -1 }, name: 'agent_at' }]),
       this.collection('deck_office_needs').createIndexes([{ key: { status: 1, createdAt: -1 }, name: 'status_created' }]),
@@ -137,6 +140,12 @@ export class DeckStore {
       ]),
       this.collection('deck_merge_audit').createIndexes([{ key: { at: -1 }, name: 'at' }, { key: { prUrl: 1, at: -1 }, name: 'pr_at' }]),
       this.collection('deck_reports').createIndexes([{ key: { week: 1 }, name: 'week', unique: true }]),
+      this.collection('deck_deps_health').createIndexes([{ key: { repo: 1 }, name: 'repo', unique: true }]),
+      this.collection('deck_costs').createIndexes([{ key: { month: -1 }, name: 'month' }]),
+      this.collection('deck_office_approvals').createIndexes([
+        { key: { status: 1, createdAt: -1 }, name: 'status_created' },
+        { key: { messageId: 1 }, name: 'message' },
+      ]),
     ]);
   }
 

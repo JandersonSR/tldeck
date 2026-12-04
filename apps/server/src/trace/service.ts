@@ -4,7 +4,7 @@ import { parsePrUrl } from '../agents/context.js';
 import type { Config } from '../config.js';
 import type { Decision } from '../domain/decisions.js';
 import type { Incident } from '../domain/incidents.js';
-import type { PrRiskDoc } from '../insights/contracts.js';
+import type { PrRiskDoc, ServiceDirectory } from '../insights/contracts.js';
 import { DocRepo } from '../store/doc-repo.js';
 import type { DeckStore } from '../store/store.js';
 import type { TrackedIssue, TrackedPr } from '../store/prs-repo.js';
@@ -72,7 +72,7 @@ export class TraceService {
   private readonly incidents: DocRepo<Incident>;
   private readonly decisions: DocRepo<Decision>;
 
-  constructor(readonly cfg: Config, readonly store: DeckStore) {
+  constructor(readonly cfg: Config, readonly store: DeckStore, readonly catalog?: Pick<ServiceDirectory, 'serviceRepos'>) {
     this.incidents = new DocRepo<Incident>(store, 'deck_incidents');
     this.decisions = new DocRepo<Decision>(store, 'deck_decisions');
   }
@@ -162,7 +162,7 @@ export class TraceService {
     const score = new Map(risks.map(r => [r.url, r.score]));
 
     const suspects = suspectPrs(inc, merged, {
-      hours: this.cfg.trace.suspectHours, serviceRepos: this.cfg.trace.serviceRepos, prodBranches: this.cfg.deploy.prodBranches,
+      hours: this.cfg.trace.suspectHours, serviceRepos: this.catalog?.serviceRepos() ?? this.cfg.trace.serviceRepos, prodBranches: this.cfg.deploy.prodBranches,
       risk: score, highScore: this.cfg.risk.highScore,
     }).map(s => ({ ...s, confirmed: causeUrls.includes(s.url) }));
 

@@ -43,10 +43,10 @@ export function azureSeverity(s: string | undefined): AlertSeverity {
   return s === 'Sev0' || s === 'Sev1' ? 'critical' : s === 'Sev2' ? 'warning' : 'info';
 }
 
-export function azureProvider(opts: { tenantId: string; clientId: string; clientSecret: string; subscriptionId: string; healthApiVersion?: string; fetcher?: Fetcher }): InfraProvider {
-  const fetcher = opts.fetcher ?? fetch;
+/** Client-credentials token for the ARM API, cached and renewed before it expires. Shared with the FinOps source. */
+export function azureAuth(opts: { tenantId: string; clientId: string; clientSecret: string }, fetcher: Fetcher): () => Promise<string> {
   let token: { value: string; until: number } | undefined;
-  const auth = async () => {
+  return async () => {
     if (token && Date.now() < token.until) return token.value;
     const t = await postForm(fetcher, `https://login.microsoftonline.com/${encodeURIComponent(opts.tenantId)}/oauth2/v2.0/token`, {
       grant_type: 'client_credentials', client_id: opts.clientId, client_secret: opts.clientSecret, scope: `${ARM}/.default`,
@@ -54,6 +54,11 @@ export function azureProvider(opts: { tenantId: string; clientId: string; client
     token = { value: t.access_token, until: Date.now() + (t.expires_in - 120) * 1000 };
     return token.value;
   };
+}
+
+export function azureProvider(opts: { tenantId: string; clientId: string; clientSecret: string; subscriptionId: string; healthApiVersion?: string; fetcher?: Fetcher }): InfraProvider {
+  const fetcher = opts.fetcher ?? fetch;
+  const auth = azureAuth(opts, fetcher);
   const sub = `/subscriptions/${encodeURIComponent(opts.subscriptionId)}`;
   return {
     id: 'azure', label: 'Azure',

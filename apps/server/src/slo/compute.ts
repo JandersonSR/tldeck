@@ -10,6 +10,8 @@ export interface InfraEventLite { kind: 'alert_fired' | 'alert_resolved'; finger
 
 export interface SloResult {
   id: string; name: string; objective: number; windowDays: number; source: SloDef['source']['type'];
+  /** Catalog service id this SLO belongs to (optional). */
+  service?: string | undefined;
   /** Fraction of the error budget used (1 = exhausted). null when it could not be measured. */
   consumed: number | null; burnRate: number | null; freeze: boolean;
   badRatio: number | null; error?: string | undefined;
@@ -87,6 +89,7 @@ export function computeSlo(slo: SloDef, inp: ComputeInput): SloResult {
   const consumed = bad === null ? null : bad / budget;
   return {
     id: slo.id, name: slo.name, objective: slo.objective, windowDays: slo.windowDays, source: slo.source.type,
+    ...(slo.service ? { service: slo.service } : {}),
     consumed, burnRate: burnRatio === null ? null : burnRatio / budget,
     freeze: consumed !== null && consumed * 100 >= inp.freezeAt, badRatio: bad, error: inp.error, incidents: linked,
   };

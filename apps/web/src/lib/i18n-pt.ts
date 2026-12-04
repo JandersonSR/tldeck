@@ -10,6 +10,12 @@ import { PT_REPORT, SERVER_PT_REPORT } from './i18n-pt-report';
 import { PT_FLOW, SERVER_PT_FLOW } from './i18n-pt-flow';
 import { PT_CI, SERVER_PT_CI } from './i18n-pt-ci';
 import { PT_SLO, SERVER_PT_SLO } from './i18n-pt-slo';
+import { PT_R3, SERVER_PT_R3 } from './i18n-pt-r3';
+import { PT_CATALOG, SERVER_PT_CATALOG } from './i18n-pt-catalog';
+import { PT_DEPS, SERVER_PT_DEPS } from './i18n-pt-deps';
+import { PT_FINOPS, SERVER_PT_FINOPS } from './i18n-pt-finops';
+import { PT_APPROVALS, SERVER_PT_APPROVALS } from './i18n-pt-approvals';
+import { PT_LEARNING, SERVER_PT_LEARNING } from './i18n-pt-learning';
 
 export const PT: Record<string, string> = {
   '(no output)': '(sem saída)',
@@ -1016,6 +1022,7 @@ export const PT: Record<string, string> = {
   'Ledger': 'Registro',
   'No runs yet.': 'Nenhuma execução ainda.',
   ...PT_R2, ...PT_RISK, ...PT_MERGE, ...PT_TRACE, ...PT_REPORT, ...PT_FLOW, ...PT_CI, ...PT_SLO,
+  ...PT_R3, ...PT_CATALOG, ...PT_DEPS, ...PT_FINOPS, ...PT_APPROVALS, ...PT_LEARNING,
 };
 
 // Fixed error messages the server returns (in English). The screen shows them in Portuguese when that is the
@@ -1067,4 +1074,5 @@ export const SERVER_PT: Record<string, string> = {
   'this is a PR, not an issue': 'isto é um PR, não uma issue',
   'time limit reached': 'tempo máximo atingido',
   ...SERVER_PT_R2, ...SERVER_PT_RISK, ...SERVER_PT_MERGE, ...SERVER_PT_TRACE, ...SERVER_PT_REPORT, ...SERVER_PT_FLOW, ...SERVER_PT_CI, ...SERVER_PT_SLO,
+  ...SERVER_PT_R3, ...SERVER_PT_CATALOG, ...SERVER_PT_DEPS, ...SERVER_PT_FINOPS, ...SERVER_PT_APPROVALS, ...SERVER_PT_LEARNING,
 };

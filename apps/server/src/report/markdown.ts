@@ -1,5 +1,6 @@
 // Weekly report in Markdown, ready to paste into a doc or a chat (pattern L of domain/incidents.ts).
 import type { ContentLang } from '../domain/lang.js';
+import { learningMarkdown } from '../learning/markdown.js';
 import { proposalText } from './kaizen.js';
 import type { DoraBrief, WeeklyReport } from './build.js';
 
@@ -69,6 +70,7 @@ export function weeklyMarkdown(r: WeeklyReport, lang: ContentLang = 'en'): strin
     r.followups.length
       ? `## ${t.followup}\n\n${list(r.followups.map(f => `${f.title}: ${fmtVal(f.unit, f.baseline)} → ${fmtVal(f.unit, f.current)} (${t.v[f.verdict]})`))}`
       : '',
+    learningMarkdown(r.learning, lang),
     t.footer,
   ].filter(Boolean).join('\n\n') + '\n';
 }

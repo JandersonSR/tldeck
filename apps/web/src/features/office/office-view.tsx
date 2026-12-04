@@ -13,6 +13,7 @@ import { ago, fmtCost } from '@/lib/format';
 import { k, t } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 import { budgetPct, budgetTone, precisionLabel } from './office-format';
+import { PhoneApprovalsPanel } from '@/features/approvals/phone-approvals-panel';
 
 const LEVEL: Record<OfficeLevel, string> = { intern: k('Intern'), junior: k('Junior'), senior: k('Senior') };
 const STATUS: Record<LedgerStatus, { label: string; tone: Tone }> = {
@@ -151,6 +152,7 @@ export function OfficeView() {
           ? <p className="text-xs text-muted-foreground">{t('No runs yet.')}</p>
           : <ul className="rounded-md border">{ledgerItems.map(e => <LedgerRow key={e._id} e={e} />)}</ul>}
       </Section>
+      <PhoneApprovalsPanel />
     </div>
   );
 }
