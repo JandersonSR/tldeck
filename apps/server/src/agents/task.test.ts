@@ -44,11 +44,11 @@ describe('end-to-end task', () => {
   });
 
   it('accepts raw Windows paths inside the JSON strings', () => {
-    const raw = '```json\n{"summary": "save under C:\\Users\\agx\\reps\\capacitacao\\Semanas", "steps": ["read C:\\Users\\agx\\a.md"], "files": ["Semanas\\\\x.md"], "tests": [], "risks": [], "questions": []}\n```';
+    const raw = '```json\n{"summary": "save under C:\\Users\\dev\\reps\\handbook\\Semanas", "steps": ["read C:\\Users\\dev\\a.md"], "files": ["Semanas\\\\x.md"], "tests": [], "risks": [], "questions": []}\n```';
     expect(() => JSON.parse(raw.slice(8, -4))).toThrow();
     const r = parsePlan(raw);
     expect(r.ok).toBe(true);
-    if (r.ok) { expect(r.value.summary).toBe('save under C:\\Users\\agx\\reps\\capacitacao\\Semanas'); expect(r.value.files[0]).toBe('Semanas\\x.md'); }
+    if (r.ok) { expect(r.value.summary).toBe('save under C:\\Users\\dev\\reps\\handbook\\Semanas'); expect(r.value.files[0]).toBe('Semanas\\x.md'); }
   });
 
   it('says which field broke the contract', () => {
@@ -139,7 +139,7 @@ describe('workspaceNote', () => {
     expect(workspaceNote(undefined)).toBeUndefined();
     expect(workspaceNote('git')).toBeUndefined();
     expect(workspaceNote('local')).toBeUndefined();
-    expect(workspaceNote('scratch', String.raw`C:\Users\x\capacitacao`)).toBe('Work only inside the current folder (an isolated copy of capacitacao); the Tech Lead applies the result later.');
+    expect(workspaceNote('scratch', String.raw`C:\Users\x\handbook`)).toBe('Work only inside the current folder (an isolated copy of handbook); the Tech Lead applies the result later.');
     expect(workspaceNote('scratch')).toContain('There is no repository');
   });
 

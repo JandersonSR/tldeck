@@ -57,7 +57,7 @@ export function buildReviewPrompt(opts: { prUrl: string; skill?: string | undefi
 }
 
 /**
- * Agents write Windows paths raw inside JSON strings ("C:\Users\agx\…"): \U, \a, \c… are invalid escapes and
+ * Agents write Windows paths raw inside JSON strings ("C:\Users\dev\…"): \U, \a, \c… are invalid escapes and
  * JSON.parse rejects the whole answer. Only used after a failed parse: every backslash of a drive path (C:\…, up to
  * the closing quote) is literal, even "\r" in "\reps"; elsewhere, backslashes that do not start a valid escape are doubled.
  */
