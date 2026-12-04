@@ -9,6 +9,7 @@ import { SqliteDatabase } from './sqlite-store.js';
 export const OWN_COLLECTIONS = [
   'deck_summaries', 'deck_runs', 'deck_prs',
   'deck_incidents', 'deck_decisions', 'deck_initiatives', 'deck_evals', 'deck_events', 'deck_activities', 'deck_agent_requests',
+  'deck_office_ledger', 'deck_office_audit', 'deck_office_needs', 'deck_office_state',
 ] as const;
 export type OwnCollection = (typeof OWN_COLLECTIONS)[number];
 
@@ -122,6 +123,13 @@ export class DeckStore {
       this.collection('deck_initiatives').createIndexes([{ key: { status: 1 }, name: 'status' }]),
       this.collection('deck_evals').createIndexes([{ key: { prUrl: 1 }, name: 'pr_url' }]),
       this.collection('deck_events').createIndexes([{ key: { key: 1 }, name: 'key', unique: true }, { key: { kind: 1, at: -1 }, name: 'kind_at' }, { key: { fingerprint: 1 }, name: 'fingerprint' }]),
+      this.collection('deck_office_ledger').createIndexes([
+        { key: { agentId: 1, createdAt: -1 }, name: 'agent_created' },
+        { key: { 'origin.messageId': 1 }, name: 'origin_message' },
+        { key: { status: 1 }, name: 'status' },
+      ]),
+      this.collection('deck_office_audit').createIndexes([{ key: { at: -1 }, name: 'at' }, { key: { agentId: 1, at: -1 }, name: 'agent_at' }]),
+      this.collection('deck_office_needs').createIndexes([{ key: { status: 1, createdAt: -1 }, name: 'status_created' }]),
     ]);
   }
 

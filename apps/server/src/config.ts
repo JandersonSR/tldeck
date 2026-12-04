@@ -144,6 +144,21 @@ const EnvSchema = z.object({
   DEMO_LANG: optStr,
   AGENT_BOARD_NTFY: optStr,
   ACTIVITY_NOTIFY_HOURS: optStr,
+  PANEL_READ_TOKEN: optStr,
+  OFFICE_ENABLED: optStr,
+  OFFICE_OWNER_CHAT_USER_ID: optStr,
+  OFFICE_AGENTS_DIR: optStr,
+  OFFICE_MCP_CONFIG: optStr,
+  OFFICE_CHANNELS: optStr,
+  OFFICE_PERSONA_WEBHOOKS: optStr,
+  OFFICE_DEBRIEF_INBOX: optStr,
+  OFFICE_DIGEST_TIMES: optStr,
+  OFFICE_MAX_RUNS_PER_AGENT_DAY: z.preprocess(empty, z.coerce.number().int().min(1).max(1000).optional()),
+  OFFICE_MAX_USD_PER_AGENT_MONTH: z.preprocess(empty, z.coerce.number().min(0).max(10000).optional()),
+  OFFICE_ENGINE: z.preprocess(empty, z.enum(['session', 'api']).default('session')),
+  OFFICE_LEDGER_DAYS: intWithDefault(90, 7, 3650),
+  OFFICE_AUDIT_DAYS: intWithDefault(180, 30, 3650),
+  OFFICE_POLL_SEC: intWithDefault(20, 10, 600),
 });
 
 export const SKILL_ROLES = ['review', 'reviewInbox', 'daily', 'dailyDigest'] as const;
@@ -222,6 +237,16 @@ export interface Config {
     grafana?: { url: string; token: string } | undefined;
     issabel?: { url: string; token: string; name: string } | undefined;
   };
+  /** Read-only panel route (GET /api/panel/issues): optional shared token. */
+  panel: { readToken: string | undefined };
+  /** Office: agents with a role, budget and ledger, commanded only by the owner through chat. */
+  office: {
+    enabled: boolean; ownerId: string | undefined; agentsDir: string; mcpConfigFile: string;
+    channels: Array<{ role: string; id: string }>; personaWebhooks: Array<{ role: string; url: string }>;
+    debriefInbox?: string | undefined; digestTimes: string[];
+    maxRunsPerAgentDay?: number | undefined; maxUsdPerAgentMonth?: number | undefined;
+    engine: 'session' | 'api'; ledgerDays: number; auditDays: number; pollSec: number;
+  };
 }
 
 /** Test/build commands the agent may run in the worktree (prefixes; the rest is denied). */
@@ -260,7 +285,7 @@ function parseConfigRaw(env: NodeJS.ProcessEnv): Config {
       uri: buildMongoUri(e),
       dbName: e.MONGO_DATABASE_NAME,
       legacyPr: legacyDb && legacyCol ? { db: legacyDb, collection: legacyCol } : undefined,
-      storage: e.STORAGE === 'auto' ? (buildMongoUri(e) ? 'mongo' : 'sqlite') : e.STORAGE,
+      storage: e.STORAGE === 'auto' ? 'sqlite' : e.STORAGE,
       sqliteFile: e.AGENT_BOARD_DB ?? path.join(os.homedir(), '.agent-board', 'data.db'),
     },
     github: {
@@ -346,6 +371,23 @@ function parseConfigRaw(env: NodeJS.ProcessEnv): Config {
       grafana: e.GRAFANA_URL && e.GRAFANA_TOKEN ? { url: e.GRAFANA_URL, token: e.GRAFANA_TOKEN } : undefined,
       issabel: e.ISSABEL_URL && e.ISSABEL_TOKEN ? { url: e.ISSABEL_URL, token: e.ISSABEL_TOKEN, name: e.ISSABEL_NAME ?? 'issabel-prod' } : undefined,
     },
+    panel: { readToken: e.PANEL_READ_TOKEN },
+    office: {
+      enabled: /^(1|true|yes)$/i.test(e.OFFICE_ENABLED ?? ''),
+      ownerId: e.OFFICE_OWNER_CHAT_USER_ID ?? e.DISCORD_MY_USER_ID,
+      agentsDir: path.resolve(REPO_ROOT, e.OFFICE_AGENTS_DIR ?? path.join('office', 'local', 'agentes')),
+      mcpConfigFile: path.resolve(REPO_ROOT, e.OFFICE_MCP_CONFIG ?? path.join('office', 'local', 'mcp.json')),
+      channels: pairs(e.OFFICE_CHANNELS, ';', '=').map(p => ({ role: p.key, id: p.value })),
+      personaWebhooks: pairs(e.OFFICE_PERSONA_WEBHOOKS, ';', '=').map(p => ({ role: p.key, url: p.value })),
+      debriefInbox: e.OFFICE_DEBRIEF_INBOX ? path.resolve(REPO_ROOT, e.OFFICE_DEBRIEF_INBOX) : undefined,
+      digestTimes: e.OFFICE_DIGEST_TIMES === undefined ? ['09:00', '13:00', '17:00'] : list(e.OFFICE_DIGEST_TIMES).filter(t => /^([01]\d|2[0-3]):[0-5]\d$/.test(t)),
+      maxRunsPerAgentDay: e.OFFICE_MAX_RUNS_PER_AGENT_DAY,
+      maxUsdPerAgentMonth: e.OFFICE_MAX_USD_PER_AGENT_MONTH,
+      engine: e.OFFICE_ENGINE,
+      ledgerDays: e.OFFICE_LEDGER_DAYS,
+      auditDays: e.OFFICE_AUDIT_DAYS,
+      pollSec: e.OFFICE_POLL_SEC,
+    },
   };
 }
 
@@ -358,6 +400,7 @@ export function demoConfig(c: Config): Config {
     github: { ...c.github, token: undefined, org: undefined },
     discord: { ...c.discord, token: undefined },
     slack: { ...c.slack, token: undefined },
+    office: { ...c.office, enabled: false },
     trackers: {},
     infra: { ...c.infra, digitalocean: undefined, heroku: undefined, azure: undefined, grafana: undefined, issabel: undefined },
     paths: { ...c.paths, featMaps: [] },

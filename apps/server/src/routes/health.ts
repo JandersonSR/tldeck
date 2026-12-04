@@ -78,7 +78,7 @@ function mongoCheck(store: DeckStore, tr: Tr): Check {
   const base = { id: 'mongo', label: sqlite ? tr('Dados do painel (SQLite local)', 'Board data (local SQLite)') : tr('MongoDB (coleções deck_*)', 'MongoDB (deck_* collections)') };
   const s = store.status;
   switch (s.state) {
-    case 'not_configured': return { ...base, state: 'off', detail: tr('STORAGE=none: nada é guardado', 'STORAGE=none: nothing is stored'), hint: tr('Tire STORAGE=none para usar o arquivo local, ou preencha MONGO_URI.', 'Remove STORAGE=none to use the local file, or set MONGO_URI.') };
+    case 'not_configured': return { ...base, state: 'off', detail: tr('STORAGE=none: nada é guardado', 'STORAGE=none: nothing is stored'), hint: tr('Tire STORAGE=none para usar o arquivo local, ou defina STORAGE=mongo com MONGO_URI.', 'Remove STORAGE=none to use the local file, or set STORAGE=mongo with MONGO_URI.') };
     case 'connecting': return { ...base, state: 'warn', detail: tr('conectando…', 'connecting…') };
     case 'connected': return { ...base, state: 'ok', detail: sqlite ? `${tr('arquivo', 'file')} ${s.db}` : `${tr('banco', 'database')} ${s.db}` };
     case 'error': return { ...base, state: 'error', detail: `${tr('falha', 'failed')}: ${s.message}` };

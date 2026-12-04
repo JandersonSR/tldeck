@@ -154,6 +154,12 @@ export class PrsRepo {
     return this.col.find(filter).sort({ updatedAt: -1 }).limit(500).toArray() as Promise<TrackedIssue[]>;
   }
 
+  /** Issues shared on the PR deploy panel that have a deploy date (the filter on the date runs in JS: no `$type`). */
+  async listPanelShared(limit = 500): Promise<TrackedIssue[]> {
+    const docs = await this.col.find({ panelShared: true, archived: { $ne: true } }).sort({ updatedAt: -1 }).limit(limit).toArray() as TrackedIssue[];
+    return docs.filter(d => typeof d.deployDate === 'string');
+  }
+
   /** Issues with a PR open or merged since `since`, with only what the team metrics use. */
   async listForMetrics(since: Date): Promise<TrackedIssue[]> {
     return this.col.find(

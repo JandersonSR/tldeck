@@ -20,9 +20,11 @@ const status = (s: unknown): DeployStatus => (STATUSES as readonly string[]).inc
 const date = (v: unknown) => (v ? new Date(v as string) : undefined);
 
 const store = new DeckStore(config.mongo);
+const legacyStore = new DeckStore({ ...config.mongo, storage: 'mongo' });
 await store.connect();
+await legacyStore.connect();
 const repo = new PrsRepo(store);
-const source = await store.readLegacyCollection(legacy.db, legacy.collection);
+const source = await legacyStore.readLegacyCollection(legacy.db, legacy.collection);
 const already = await repo.legacyIds();
 
 const docs: TrackedIssue[] = source.filter(d => !already.has(String(d._id))).map(d => {
@@ -46,4 +48,5 @@ console.log(`source: ${source.length} documents · already migrated: ${already.s
 console.log(`by status: ${JSON.stringify(docs.reduce<Record<string, number>>((a, d) => ({ ...a, [d.status]: (a[d.status] ?? 0) + 1 }), {}))}`);
 if (!apply) console.log('Dry run: nothing was written. Run with --apply to write to deck_prs.');
 else console.log(`written to deck_prs: ${await repo.insertMany(docs)}`);
+await legacyStore.close();
 await store.close();

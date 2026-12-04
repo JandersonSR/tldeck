@@ -17,7 +17,40 @@ describe('parseConfig', () => {
 
   it('an empty STORAGE (as in .env.example) means auto', () => {
     expect(parseConfig({ STORAGE: '' }).mongo.storage).toBe('sqlite');
-    expect(parseConfig({ STORAGE: '', MONGO_URI: 'mongodb://localhost/x' }).mongo.storage).toBe('mongo');
+    expect(parseConfig({ STORAGE: '', MONGO_URI: 'mongodb://localhost/x' }).mongo.storage).toBe('sqlite');
+  });
+
+  it('STORAGE=mongo is the only way to use MongoDB', () => {
+    expect(parseConfig({ STORAGE: 'mongo', MONGO_URI: 'mongodb://localhost/x' }).mongo.storage).toBe('mongo');
+  });
+
+  it('parses the office settings', () => {
+    const off = parseConfig({});
+    expect(off.office.enabled).toBe(false);
+    expect(off.office.digestTimes).toEqual(['09:00', '13:00', '17:00']);
+    expect(off.office.engine).toBe('session');
+    expect(off.office.pollSec).toBe(20);
+    expect(off.office.maxRunsPerAgentDay).toBeUndefined();
+
+    const c = parseConfig({
+      OFFICE_ENABLED: 'yes', DISCORD_MY_USER_ID: '111',
+      OFFICE_CHANNELS: 'support=222;triage=333',
+      OFFICE_DIGEST_TIMES: '08:30, 25:00, 9:00, 18:45',
+      OFFICE_MAX_RUNS_PER_AGENT_DAY: '5', OFFICE_MAX_USD_PER_AGENT_MONTH: '12.5',
+    });
+    expect(c.office.enabled).toBe(true);
+    expect(c.office.ownerId).toBe('111');
+    expect(c.office.channels).toEqual([{ role: 'support', id: '222' }, { role: 'triage', id: '333' }]);
+    expect(c.office.digestTimes).toEqual(['08:30', '18:45']);
+    expect(c.office.maxRunsPerAgentDay).toBe(5);
+    expect(c.office.maxUsdPerAgentMonth).toBe(12.5);
+    expect(parseConfig({ OFFICE_OWNER_CHAT_USER_ID: '999', DISCORD_MY_USER_ID: '111' }).office.ownerId).toBe('999');
+    expect(parseConfig({ DEMO: '1', OFFICE_ENABLED: '1' }).office.enabled).toBe(false);
+  });
+
+  it('exposes the panel read token', () => {
+    expect(parseConfig({}).panel.readToken).toBeUndefined();
+    expect(parseConfig({ PANEL_READ_TOKEN: 'x' }).panel.readToken).toBe('x');
   });
 
   it('monta a URI do Mongo no formato legado (inclusive a grafia antiga CUSTERNAME)', () => {

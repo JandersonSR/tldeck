@@ -8,6 +8,7 @@ import { makeGuard } from './http/security.js';
 import { createMasker } from './privacy/mask.js';
 import { agentsRoutes } from './routes/agents.js';
 import { boardRoutes } from './routes/board.js';
+import { panelRoutes } from './routes/panel.js';
 import { SyncService } from './sync/service.js';
 import { healthRoutes } from './routes/health.js';
 import { featMapRoutes } from './routes/featmaps.js';
@@ -79,6 +80,7 @@ export async function buildApp({ config, store = new DeckStore(config.mongo), se
 
   const sync = new SyncService(config, store, mask, app.log);
   await app.register(boardRoutes, { sync, store });
+  await app.register(panelRoutes, { store, token: config.panel.readToken });
   const infra = new InfraService(config, store, mask, app.log);
   await app.register(infraRoutes, { infra });
   await app.register(staffRoutes, { config, store, mask, infra });

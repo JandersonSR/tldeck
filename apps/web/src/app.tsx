@@ -2,7 +2,7 @@ import { useState, type ComponentType } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Toaster } from 'sonner';
 import {
-  BarChart3, Bot, Flag, Inbox, Landmark, Server, Siren, Sparkles, Command as CommandIcon, Keyboard, Languages, LayoutDashboard, Loader2, Monitor, Moon, Plus, RefreshCw, Rocket, Settings, StickyNote, Sun,
+  BarChart3, Bot, Briefcase, Flag, Inbox, Landmark, Server, Siren, Sparkles, Command as CommandIcon, Keyboard, Languages, LayoutDashboard, Loader2, Monitor, Moon, Plus, RefreshCw, Rocket, Settings, StickyNote, Sun,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
@@ -30,13 +30,14 @@ import { ProductView } from '@/features/product/product-view';
 import { IncidentsView } from '@/features/incidents/incidents-view';
 import { DecisionsView } from '@/features/decisions/decisions-view';
 import { InfraView } from '@/features/infra/infra-view';
+import { OfficeView } from '@/features/office/office-view';
 import { OverviewView } from '@/features/overview/overview-view';
 import { QueueView } from '@/features/queue/queue-view';
 import { ActivitiesView } from '@/features/activities/activities-view';
 import { SettingsView } from '@/features/settings/settings-view';
 
 // label, subtitle and the shortcut descriptions are translation keys (English text).
-type View = 'overview' | 'agents' | 'activities' | 'queue' | 'deploy' | 'runs' | 'product' | 'infra' | 'incidents' | 'decisions' | 'metrics' | 'settings';
+type View = 'overview' | 'agents' | 'activities' | 'queue' | 'deploy' | 'runs' | 'office' | 'product' | 'infra' | 'incidents' | 'decisions' | 'metrics' | 'settings';
 
 const NAV: Array<{ id: View; label: string; icon: ComponentType<{ className?: string }>; keys: string; subtitle: string }> = [
   { id: 'overview', label: k('Today'), icon: LayoutDashboard, keys: 'G H', subtitle: k('Team, queue, reviews and blockers in one place') },
@@ -45,6 +46,7 @@ const NAV: Array<{ id: View; label: string; icon: ComponentType<{ className?: st
   { id: 'queue', label: k('Queue'), icon: Inbox, keys: 'G Q', subtitle: k('Tickets, bugs, fixes and tasks for you, by type') },
   { id: 'deploy', label: k('PRs and deploys'), icon: Rocket, keys: 'G D', subtitle: k('From review to merge, per issue, no manual entry') },
   { id: 'runs', label: k('Runs'), icon: Sparkles, keys: 'G E', subtitle: k('Reviews and tasks done by agents, with log and result') },
+  { id: 'office', label: k('Office'), icon: Briefcase, keys: 'G O', subtitle: k('Agents with a role, budget and ledger; only you command them') },
   { id: 'product', label: k('Product'), icon: Flag, keys: 'G P', subtitle: k('Stages, pairs, dependencies and risks of the initiative') },
   { id: 'infra', label: k('Infra'), icon: Server, keys: 'G S', subtitle: k('Servers, apps, alerts and deploys in real time') },
   { id: 'incidents', label: k('Incidents'), icon: Siren, keys: 'G I', subtitle: k('Log, actions and blameless postmortems') },
@@ -54,7 +56,7 @@ const NAV: Array<{ id: View; label: string; icon: ComponentType<{ className?: st
 ];
 
 const SHORTCUTS: Array<[string, string]> = [
-  ['Ctrl K', k('Command palette')], ['G H', k('Go to Today')], ['G A', k('Go to Agents')], ['G W', k('Go to Activities')], ['G Q', k('Go to Queue')], ['G D', k('Go to PRs and deploys')], ['G E', k('Go to Runs')], ['G P', k('Go to Product')], ['G S', k('Go to Infra')], ['G I', k('Go to Incidents')], ['G R', k('Go to Decisions')], ['G M', k('Go to Metrics')],
+  ['Ctrl K', k('Command palette')], ['G H', k('Go to Today')], ['G A', k('Go to Agents')], ['G W', k('Go to Activities')], ['G Q', k('Go to Queue')], ['G D', k('Go to PRs and deploys')], ['G E', k('Go to Runs')], ['G O', k('Go to Office')], ['G P', k('Go to Product')], ['G S', k('Go to Infra')], ['G I', k('Go to Incidents')], ['G R', k('Go to Decisions')], ['G M', k('Go to Metrics')],
   ['G C', k('Go to Settings')], ['N', k('New agent task')], ['R', k('Sync now (GitHub, chat and trackers)')], ['T', k('Toggle theme')], ['L', k('Switch language (Portuguese / English)')], ['?', k('Show shortcuts')],
 ];
 
@@ -103,7 +105,7 @@ export function App() {
 
   useHotkeys({
     'mod+k': () => setPalette(v => !v),
-    'g h': () => setView('overview'), 'g a': () => setView('agents'), 'g w': () => setView('activities'), 'g q': () => setView('queue'), 'g d': () => setView('deploy'), 'g e': () => setView('runs'), 'g m': () => setView('metrics'), 'g p': () => setView('product'), 'g s': () => setView('infra'), 'g i': () => setView('incidents'), 'g r': () => setView('decisions'), 'g c': () => setView('settings'),
+    'g h': () => setView('overview'), 'g a': () => setView('agents'), 'g w': () => setView('activities'), 'g q': () => setView('queue'), 'g d': () => setView('deploy'), 'g e': () => setView('runs'), 'g m': () => setView('metrics'), 'g o': () => setView('office'), 'g p': () => setView('product'), 'g s': () => setView('infra'), 'g i': () => setView('incidents'), 'g r': () => setView('decisions'), 'g c': () => setView('settings'),
     n: () => setLaunch(true), r: refresh, t: cycleTheme, l: toggleLang, '?': () => setHelp(true),
   });
 
@@ -195,6 +197,7 @@ export function App() {
             {view === 'queue' && <QueueView goTo={goTo} />}
             {view === 'deploy' && <DeployView />}
             {view === 'metrics' && <MetricsView />}
+            {view === 'office' && <OfficeView />}
             {view === 'product' && <ProductView />}
             {view === 'infra' && <InfraView goToIncidents={() => setView('incidents')} />}
             {view === 'incidents' && <IncidentsView />}
