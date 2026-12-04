@@ -293,6 +293,19 @@ Precision only shows what the AI flagged for nothing. **Metrics → AI quality �
 
 These numbers measure the process, not people. Use them in retros and planning to find bottlenecks and risks, and to show before-and-after when you change something.
 
+### Process signals
+
+All of these are about the process (PRs, pipelines, services), never a ranking of people, and everything stays on your machine. What needs you shows up in the **Attention** block on Today (`GET /api/attention`). The reasoning is in ADR 0034.
+
+- **Review routed by risk.** Each open PR gets a score from its size, number of files, files that change often or showed up in past incidents, production base, critical paths, several features at once and a new author. A badge on reviews and on PRs and deploys lists the factors. High goes to you; medium and low to peer review plus the AI pre-review. Variables: `RISK_CRITICAL_PATHS` (globs separated by `;`), `RISK_HIGH_SCORE`, `RISK_MEDIUM_SCORE`, `RISK_HOT_MIN_PRS`, `RISK_NEW_AUTHOR_PRS`.
+- **Authorize merge.** **Off by default** (`MERGE_AUTHORIZE=on`, `MERGE_METHOD`). Only your click merges: the deck re-reads the PR, checks it is open, approved, green and mergeable, and issues a single-use token bound to the head SHA. Never a production branch, never from an agent, never in the demo; every attempt is audited. See ADR 0032.
+- **Traceability** (`G L`). Issue → PRs → deploy → incidents → lessons and decisions; or an incident back to the PRs merged shortly before it, with *Mark as cause*. The *Areas* tab shows where incident causes recur. Variables: `TRACE_SUSPECT_HOURS`, `TRACE_SERVICE_REPOS` (`service=org/repo|org/repo2` separated by `;`).
+- **Weekly report and kaizen** (`G K`). Deliveries, DORA with the change since last week, risks, incidents, open decisions and up to 3 improvement proposals. *Adopt as decision* creates a decision with an owner and a date, and the next reports follow up whether the metric improved. Copy or download as Markdown. Variable: `REPORT_NOTIFY_AT` (Monday `HH:MM`; empty = no notification).
+- **Flow health** (*Metrics → Flow health*). Open PRs per person above the limit (listed alphabetically) and PRs waiting longer than the p85 of their own status history. Variables: `WIP_LIMIT_PER_PERSON` (empty = off), `STALE_PR_PERCENTILE`, `STALE_PR_MIN_SAMPLES`, `STALE_PR_FALLBACK_HOURS`.
+- **CI health** (*Metrics → CI health*). From GitHub Actions, read-only: p50/p85 duration and queue time, failure rate and flaky reruns per workflow. Variables: `CI_REPOS` (empty = repos seen in recent PRs), `CI_POLL_MIN`, `CI_LOOKBACK_DAYS`, `CI_FAIL_RATE_WARN`, `CI_FLAKY_WARN`.
+- **SLOs** (*Metrics → SLOs*). Your SLOs in a local JSON file (copy [`docs/slo.example.json`](docs/slo.example.json)), computed from Prometheus (or a Grafana datasource), incidents or infra alerts: budget consumed, burn rate and a freeze signal. Variables: `SLO_FILE`, `SLO_POLL_MIN`, `SLO_FREEZE_AT`, `PROMETHEUS_URL`, `PROMETHEUS_TOKEN`.
+- **Inbound webhooks.** **Off by default** (`WEBHOOKS_PORT`). A second listener on `127.0.0.1` that accepts signed requests (GitHub, Grafana, generic) and only triggers a refresh; nothing is written. Reach it with your own tunnel. Variables: `WEBHOOKS_GITHUB_SECRET`, `WEBHOOKS_SECRET`, `WEBHOOKS_SIG_HEADER`. See ADR 0033.
+
 ---
 
 ## Infra in real time
@@ -335,6 +348,7 @@ All settings live in `.env`. [`.env.example`](.env.example) lists every variable
 | DORA | `DORA_FAILURE_RE` |
 | Cost limits | `MAX_CONCURRENT_SESSIONS`, `SESSION_TIMEOUT_MIN`, `MAX_DAILY_RUNS`, `POLL_INTERVAL_MIN` |
 | Privacy | `MASK_EXTRA_PATTERNS` |
+| Process signals | `RISK_*`, `MERGE_AUTHORIZE`, `MERGE_METHOD`, `TRACE_*`, `REPORT_NOTIFY_AT`, `WIP_LIMIT_PER_PERSON`, `STALE_PR_*`, `CI_*`, `SLO_*`, `PROMETHEUS_*`, `WEBHOOKS_*` |
 
 Real environment variables take priority over `.env`. Restart the server after changing it.
 

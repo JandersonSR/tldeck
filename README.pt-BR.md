@@ -293,6 +293,19 @@ A precisão só mostra o que a IA apontou à toa. **Métricas → Qualidade da I
 
 Esses números medem o processo, não as pessoas. Use na retro e no planejamento para achar gargalos e riscos, e para mostrar o antes e depois quando mudar alguma coisa.
 
+### Sinais de processo
+
+Tudo isto trata do processo (PRs, pipelines, serviços), nunca de ranking de pessoas, e fica na sua máquina. O que precisa de você aparece no bloco **Atenção** do Hoje (`GET /api/attention`). A justificativa está no ADR 0034.
+
+- **Review roteada por risco.** Cada PR aberto recebe uma pontuação pelo tamanho, número de arquivos, arquivos que mudam muito ou apareceram em incidentes, base de produção, caminhos críticos, várias funcionalidades de uma vez e autor novo. Um selo nas reviews e em PRs e deploys lista os fatores. Alto vai para você; médio e baixo para revisão por par mais a pré-review por IA. Variáveis: `RISK_CRITICAL_PATHS` (globs separados por `;`), `RISK_HIGH_SCORE`, `RISK_MEDIUM_SCORE`, `RISK_HOT_MIN_PRS`, `RISK_NEW_AUTHOR_PRS`.
+- **Autorizar merge.** **Desligado por padrão** (`MERGE_AUTHORIZE=on`, `MERGE_METHOD`). Só o seu clique faz o merge: o deck lê o PR de novo, confere que está aberto, aprovado, verde e mergeável, e emite um token de uso único preso ao SHA do head. Nunca em branch de produção, nunca por um agente, nunca na demo; toda tentativa fica auditada. Veja o ADR 0032.
+- **Rastreabilidade** (`G L`). Issue → PRs → deploy → incidentes → lições e decisões; ou um incidente de volta aos PRs mergeados pouco antes, com *Mark as cause*. A aba *Areas* mostra onde as causas de incidentes se repetem. Variáveis: `TRACE_SUSPECT_HOURS`, `TRACE_SERVICE_REPOS` (`servico=org/repo|org/repo2` separados por `;`).
+- **Relatório semanal e kaizen** (`G K`). Entregas, DORA com a variação desde a semana passada, riscos, incidentes, decisões abertas e até 3 propostas de melhoria. *Adotar como decisão* cria uma decisão com responsável e prazo, e os próximos relatórios acompanham se a métrica melhorou. Copie ou baixe em Markdown. Variável: `REPORT_NOTIFY_AT` (segunda-feira `HH:MM`; vazio = sem aviso).
+- **Saúde do fluxo** (*Métricas → Flow health*). PRs abertos por pessoa acima do limite (em ordem alfabética) e PRs esperando mais que o p85 do próprio histórico de status. Variáveis: `WIP_LIMIT_PER_PERSON` (vazio = desligado), `STALE_PR_PERCENTILE`, `STALE_PR_MIN_SAMPLES`, `STALE_PR_FALLBACK_HOURS`.
+- **Saúde do CI** (*Métricas → CI health*). Do GitHub Actions, só leitura: duração e fila p50/p85, taxa de falha e reexecuções instáveis por workflow. Variáveis: `CI_REPOS` (vazio = repositórios vistos nos PRs recentes), `CI_POLL_MIN`, `CI_LOOKBACK_DAYS`, `CI_FAIL_RATE_WARN`, `CI_FLAKY_WARN`.
+- **SLOs** (*Métricas → SLOs*). Seus SLOs num arquivo JSON local (copie [`docs/slo.example.json`](docs/slo.example.json)), calculados a partir de Prometheus (ou datasource do Grafana), incidentes ou alertas de infra: orçamento consumido, taxa de queima e sinal de congelamento. Variáveis: `SLO_FILE`, `SLO_POLL_MIN`, `SLO_FREEZE_AT`, `PROMETHEUS_URL`, `PROMETHEUS_TOKEN`.
+- **Webhooks de entrada.** **Desligados por padrão** (`WEBHOOKS_PORT`). Um segundo listener em `127.0.0.1` que aceita requisições assinadas (GitHub, Grafana, genérico) e apenas dispara uma atualização; nada é gravado. Use o seu próprio túnel. Variáveis: `WEBHOOKS_GITHUB_SECRET`, `WEBHOOKS_SECRET`, `WEBHOOKS_SIG_HEADER`. Veja o ADR 0033.
+
 ---
 
 ## Infra em tempo real
@@ -335,6 +348,7 @@ Toda a configuração fica no `.env`. O [`.env.example`](.env.example) lista cad
 | DORA | `DORA_FAILURE_RE` |
 | Limites de custo | `MAX_CONCURRENT_SESSIONS`, `SESSION_TIMEOUT_MIN`, `MAX_DAILY_RUNS`, `POLL_INTERVAL_MIN` |
 | Privacidade | `MASK_EXTRA_PATTERNS` |
+| Sinais de processo | `RISK_*`, `MERGE_AUTHORIZE`, `MERGE_METHOD`, `TRACE_*`, `REPORT_NOTIFY_AT`, `WIP_LIMIT_PER_PERSON`, `STALE_PR_*`, `CI_*`, `SLO_*`, `PROMETHEUS_*`, `WEBHOOKS_*` |
 
 Variáveis de ambiente reais têm prioridade sobre o `.env`. Reinicie o servidor depois de mudar.
 
