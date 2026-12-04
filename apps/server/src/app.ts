@@ -35,6 +35,22 @@ import { RunsRepo } from './agents/runs-repo.js';
 import { AlertHub } from './notify/alert-hub.js';
 import { createNtfy } from './notify/ntfy.js';
 import { createOsToast } from './notify/os-toast.js';
+import { RiskService } from './risk/service.js';
+import { MergeService } from './merge/service.js';
+import { TraceService } from './trace/service.js';
+import { ReportService } from './report/service.js';
+import { FlowService } from './flow/service.js';
+import { CiService } from './ci/service.js';
+import { SloService } from './slo/service.js';
+import { startWebhooks } from './webhooks/server.js';
+import { riskRoutes } from './routes/risk.js';
+import { mergeRoutes } from './routes/merge.js';
+import { traceRoutes } from './routes/trace.js';
+import { reportRoutes } from './routes/report.js';
+import { flowRoutes } from './routes/flow.js';
+import { ciRoutes } from './routes/ci.js';
+import { sloRoutes } from './routes/slo.js';
+import { attentionRoutes } from './routes/attention.js';
 
 export interface AppDeps { config: Config; store?: DeckStore; serveWeb?: boolean; startSync?: boolean }
 
@@ -81,6 +97,7 @@ export async function buildApp({ config, store = new DeckStore(config.mongo), se
   await app.register(agentsRoutes, { port: config.port, approvalWait: config.approvalWait });
 
   const sync = new SyncService(config, store, mask, app.log);
+  const gh = config.github.org ? new GitHubClient({ token: config.github.token, login: config.github.login }) : undefined;
   await app.register(boardRoutes, { sync, store });
   await app.register(panelRoutes, { store, token: config.panel.readToken });
   const infra = new InfraService(config, store, mask, app.log);
@@ -99,7 +116,22 @@ export async function buildApp({ config, store = new DeckStore(config.mongo), se
   await app.register(activitiesRoutes, { config, store, mask, notifier, views });
   await app.register(claudeAgentsRoutes, { port: config.demo.on ? new DemoClaudeAgents() : new ClaudeAgents(), mask });
 
-  const gh = config.github.org ? new GitHubClient({ token: config.github.token, login: config.github.login }) : undefined;
+  const risk = new RiskService(config, store, sync, featMaps, mask, app.log);
+  const merge = new MergeService(config, store, gh, mask, app.log, hub, () => void sync.run());
+  const trace = new TraceService(config, store);
+  const flow = new FlowService(config, store, hub);
+  const ci = new CiService(config, store, gh, hub, mask, app.log);
+  const slo = new SloService(config, store, hub, mask, app.log);
+  const report = new ReportService(config, store, hub, { risk, flow, ci, slo, infra });
+  await app.register(riskRoutes, { risk, store });
+  await app.register(mergeRoutes, { merge });
+  await app.register(traceRoutes, { trace });
+  await app.register(reportRoutes, { report });
+  await app.register(flowRoutes, { flow });
+  await app.register(ciRoutes, { ci });
+  await app.register(sloRoutes, { slo });
+  await app.register(attentionRoutes, { sources: [risk, merge, flow, ci, slo] });
+
   const agents = new AgentService(config, store, gh, featMaps, mask, app.log);
   await app.register(runsRoutes, { agents });
   const dispatcher = agents.createDispatcher(hub);
@@ -107,9 +139,21 @@ export async function buildApp({ config, store = new DeckStore(config.mongo), se
   await app.register(peopleRoutes, { gh, org: config.github.org });
   if (startSync) app.addHook('onReady', async () => { await agents.init().catch(() => undefined); });
   if (startSync) {
+    let webhooks: { close(): Promise<void> } | undefined;
     // onListen, not onReady: a second deck that fails to bind the port must not run jobs (or dispatch) in the background.
-    app.addHook('onListen', async () => { sync.start(); infra.start(); notifier.start(); if (!config.demo.on) { dispatcher.start(); void office.start(); } });
-    app.addHook('onClose', async () => { sync.stop(); infra.stop(); notifier.stop(); dispatcher.stop(); office.stop(); });
+    app.addHook('onListen', async () => {
+      sync.start(); infra.start(); notifier.start();
+      if (!config.demo.on) {
+        dispatcher.start(); void office.start();
+        risk.start(); flow.start(); ci.start(); slo.start(); report.start();
+        webhooks = await startWebhooks(config, { sync, infra, office, ci, log: app.log });
+      }
+    });
+    app.addHook('onClose', async () => {
+      sync.stop(); infra.stop(); notifier.stop(); dispatcher.stop(); office.stop();
+      risk.stop(); flow.stop(); ci.stop(); slo.stop(); report.stop();
+      await webhooks?.close();
+    });
   }
 
   const webDist = path.join(REPO_ROOT, 'apps', 'web', 'dist');

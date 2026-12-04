@@ -151,6 +151,38 @@ function officeChecks(cfg: Config, env: Record<string, string | undefined>): Doc
   return out;
 }
 
+function processSignalChecks(cfg: Config): DoctorCheck[] {
+  const out: DoctorCheck[] = [];
+  const hasGithub = !!cfg.github.token || !!cfg.github.org;
+  out.push(!cfg.merge.enabled
+    ? { id: 'merge', label: 'Authorize merge', state: 'off', detail: 'off (MERGE_AUTHORIZE=on turns it on)' }
+    : hasGithub
+      ? { id: 'merge', label: 'Authorize merge', state: 'ok', detail: `on (method: ${cfg.merge.method})` }
+      : { id: 'merge', label: 'Authorize merge', state: 'warn', detail: 'on, but GitHub is not configured', hint: 'set GITHUB_ORG and GITHUB_TOKEN (or log in with gh)' });
+
+  const w = cfg.webhooks;
+  if (!w.port) out.push({ id: 'webhooks', label: 'Inbound webhooks', state: 'off', detail: 'off (set WEBHOOKS_PORT to turn it on)' });
+  else {
+    const secrets = [w.githubSecret, w.secret].filter((s): s is string => !!s);
+    out.push(!secrets.length
+      ? { id: 'webhooks', label: 'Inbound webhooks', state: 'warn', detail: `port ${w.port} without a secret: every source answers 404`, hint: 'set WEBHOOKS_GITHUB_SECRET and/or WEBHOOKS_SECRET' }
+      : secrets.some(s => s.length < 32)
+        ? { id: 'webhooks', label: 'Inbound webhooks', state: 'warn', detail: `port ${w.port}, but a secret has fewer than 32 characters`, hint: 'use 32+ random characters' }
+        : { id: 'webhooks', label: 'Inbound webhooks', state: 'ok', detail: `127.0.0.1:${w.port}` });
+  }
+
+  if (!cfg.slo.file) out.push({ id: 'slo', label: 'SLOs', state: 'off', detail: 'off (set SLO_FILE to turn it on)' });
+  else {
+    try {
+      fs.accessSync(cfg.slo.file, fs.constants.R_OK);
+      out.push({ id: 'slo', label: 'SLOs', state: 'ok', detail: 'definitions file readable' });
+    } catch {
+      out.push({ id: 'slo', label: 'SLOs', state: 'error', detail: 'SLO_FILE is not readable', hint: 'check the path (relative to the repo root)' });
+    }
+  }
+  return out;
+}
+
 export async function runDoctor(cfg: Config, opts: DoctorOptions = {}): Promise<DoctorCheck[]> {
   const env = opts.env ?? process.env;
   const out: DoctorCheck[] = [nodeCheck(rootEngines(), opts.nodeVersion ?? process.version)];
@@ -195,6 +227,7 @@ export async function runDoctor(cfg: Config, opts: DoctorOptions = {}): Promise<
 
   if (opts.online) out.push(...await onlineChecks(cfg));
   out.push(...officeChecks(cfg, env));
+  out.push(...processSignalChecks(cfg));
   return out;
 }
 

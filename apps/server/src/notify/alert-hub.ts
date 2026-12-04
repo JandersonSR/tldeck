@@ -8,7 +8,8 @@ import { localParts, type NotifyRules } from '../domain/activities.js';
 
 export type AlertKind = 'activity_day_before' | 'activity_due' | 'activity_overdue' | 'activity_deadline'
   | 'agent_needs_input' | 'agent_plan_ready' | 'agent_failed' | 'agent_ready' | 'agent_pr_opened' | 'test'
-  | 'office_andon' | 'office_digest';
+  | 'office_andon' | 'office_digest'
+  | 'flow_wip' | 'flow_stale_pr' | 'ci_health' | 'slo_burn' | 'weekly_report' | 'merge_done';
 
 export interface Alert {
   id: string;
@@ -22,7 +23,7 @@ export interface Alert {
   tag: string;
 }
 
-const HIGH: ReadonlySet<AlertKind> = new Set(['agent_needs_input', 'agent_plan_ready', 'agent_failed', 'activity_due', 'activity_overdue', 'activity_deadline', 'office_andon', 'test']);
+const HIGH: ReadonlySet<AlertKind> = new Set(['agent_needs_input', 'agent_plan_ready', 'agent_failed', 'activity_due', 'activity_overdue', 'activity_deadline', 'office_andon', 'slo_burn', 'test']);
 const NOT_ON_PHONE: ReadonlySet<AlertKind> = new Set(['agent_ready', 'agent_pr_opened']);
 
 export const urgencyOf = (kind: AlertKind): Alert['urgency'] => (HIGH.has(kind) ? 'high' : 'normal');

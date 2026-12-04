@@ -19,6 +19,7 @@ import { DispatchButton } from '../agents/dispatch-dialog';
 import { ActiveFilters, FilterMenu, usePeople } from '@/components/filter-menu';
 import { applyFilters, facetValues, isEmpty, useFilters, type Filterable } from '@/lib/filters';
 import type { ReviewItem, TrackedIssue } from '@/lib/board-types';
+import { RiskBadge } from '../risk/risk-badge';
 
 const queueFilterable = (i: QueueItem): Filterable => ({ authors: [i.author], repos: [i.repo], text: i.title });
 const reviewFilterable = (r: ReviewItem): Filterable => ({ authors: [r.author], repos: [r.repo], text: r.title });
@@ -170,6 +171,7 @@ export function ReviewsBlock({ goTo, className }: { goTo: GoTo; className?: stri
           {items.map(r => (
             <Row key={r.key} href={r.url} trailing={<ReviewActions url={r.url} title={`${r.repo.split('/')[1]}#${r.number} ${r.title}`} onStarted={id => goTo('runs', id)} />}>
               <Pill tone={sizeTone[r.size]} className="w-8 justify-center" title={t('{n} lines changed', { n: r.lines })}>{r.size}</Pill>
+              <RiskBadge url={r.url} />
               <div className="min-w-0 flex-1">
                 <p className="truncate text-[13px]">{r.isDraft && <span className="mr-1 text-muted-foreground">[{t('draft')}]</span>}{r.title}</p>
                 <p className="truncate text-[11px] text-muted-foreground [&>*]:mr-1.5">

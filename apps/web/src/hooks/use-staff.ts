@@ -51,7 +51,9 @@ export type DecisionKind = 'adr' | 'design_doc' | 'rfc';
 export interface Decision {
   _id: string; title: string; kind: DecisionKind; status: DecisionStatus; owner?: string; deciders: string[];
   url?: string; repo?: string; path?: string; context?: string; decision?: string;
-  decideBy?: string; decidedAt?: string; date?: string; source: 'manual' | 'repo'; createdAt: string; updatedAt: string;
+  decideBy?: string; decidedAt?: string; date?: string; source: 'manual' | 'repo' | 'kaizen'; createdAt: string; updatedAt: string;
+  links?: string[];
+  origin?: { kind: 'kaizen'; week: string; proposalId: string; metric: string; baseline: number | null; unit: 'ms' | 'ratio' | 'count' };
 }
 export interface DecisionAlerts { open: number; overdue: number; stale: number; dueSoon: number }
 

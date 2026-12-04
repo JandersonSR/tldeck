@@ -48,6 +48,50 @@ describe('parseConfig', () => {
     expect(parseConfig({ DEMO: '1', OFFICE_ENABLED: '1' }).office.enabled).toBe(false);
   });
 
+  it('R2 groups: defaults, merge off by default', () => {
+    const c = parseConfig({});
+    expect(c.risk).toEqual({ criticalPaths: [], highScore: 6, mediumScore: 3, hotMinPrs: 4, newAuthorPrs: 3 });
+    expect(c.merge).toEqual({ enabled: false, method: 'repo' });
+    expect(c.trace).toEqual({ suspectHours: 48, serviceRepos: [] });
+    expect(c.report.notifyAt).toBeUndefined();
+    expect(c.flow).toEqual({ wipLimit: undefined, stalePercentile: 85, staleMinSamples: 10, staleFallbackHours: 48 });
+    expect(c.ci).toEqual({ repos: [], pollMin: 30, lookbackDays: 14, failRateWarn: 20, flakyWarn: 3 });
+    expect(c.slo).toMatchObject({ file: undefined, pollMin: 10, freezeAt: 100, prometheus: undefined });
+    expect(c.webhooks).toEqual({ port: undefined, githubSecret: undefined, secret: undefined, sigHeader: 'x-tldeck-signature' });
+    expect(parseConfig({ MERGE_AUTHORIZE: '' }).merge.enabled).toBe(false);
+  });
+
+  it('R2 groups: parses values', () => {
+    const c = parseConfig({
+      RISK_CRITICAL_PATHS: 'src/auth/**;db/migrations/**', MERGE_AUTHORIZE: 'on', MERGE_METHOD: 'squash',
+      TRACE_SERVICE_REPOS: 'api=org/api|org/api-worker;web=org/web', REPORT_NOTIFY_AT: '09:30',
+      WIP_LIMIT_PER_PERSON: '3', CI_REPOS: 'org/a, org/b', WEBHOOKS_PORT: '9998', PROMETHEUS_URL: 'http://prom:9090/',
+    });
+    expect(c.risk.criticalPaths).toEqual(['src/auth/**', 'db/migrations/**']);
+    expect(c.merge).toEqual({ enabled: true, method: 'squash' });
+    expect(c.trace.serviceRepos).toEqual([{ service: 'api', repos: ['org/api', 'org/api-worker'] }, { service: 'web', repos: ['org/web'] }]);
+    expect(c.report.notifyAt).toBe('09:30');
+    expect(c.flow.wipLimit).toBe(3);
+    expect(c.ci.repos).toEqual(['org/a', 'org/b']);
+    expect(c.webhooks.port).toBe(9998);
+    expect(c.slo.prometheus).toEqual({ url: 'http://prom:9090', token: undefined });
+    expect(parseConfig({ REPORT_NOTIFY_AT: '25:99' }).report.notifyAt).toBeUndefined();
+  });
+
+  it('WEBHOOKS_PORT must be in range and differ from the deck port', () => {
+    expect(() => parseConfig({ WEBHOOKS_PORT: '80' })).toThrow();
+    expect(() => parseConfig({ WEBHOOKS_PORT: '9999' })).toThrow();
+    expect(() => parseConfig({ WEBHOOKS_PORT: '9000', AGENT_BOARD_PORT: '9000' })).toThrow();
+  });
+
+  it('the demo turns off merge, webhooks, CI repos and SLOs', () => {
+    const c = parseConfig({ DEMO: '1', MERGE_AUTHORIZE: 'on', WEBHOOKS_PORT: '9998', CI_REPOS: 'org/a', SLO_FILE: 'x.json' });
+    expect(c.merge.enabled).toBe(false);
+    expect(c.webhooks.port).toBeUndefined();
+    expect(c.ci.repos).toEqual([]);
+    expect(c.slo.file).toBeUndefined();
+  });
+
   it('exposes the panel read token', () => {
     expect(parseConfig({}).panel.readToken).toBeUndefined();
     expect(parseConfig({ PANEL_READ_TOKEN: 'x' }).panel.readToken).toBe('x');

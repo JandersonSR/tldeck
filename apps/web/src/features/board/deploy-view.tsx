@@ -22,6 +22,8 @@ import { cn } from '@/lib/utils';
 import { ActiveFilters, FilterMenu, FilterSearch, usePeople } from '@/components/filter-menu';
 import { applyFilters, facetValues, isEmpty, useFilters } from '@/lib/filters';
 import { issueFilterable } from './blocks';
+import { AuthorizeMergeButton } from '../merge/authorize-merge';
+import { RiskBadge } from '../risk/risk-badge';
 
 type Filter = 'open' | 'overdue' | 'panel' | DeployStatus | 'all';
 
@@ -260,6 +262,8 @@ export function DeployView() {
                                   <li key={p.url} className="flex items-center gap-2">
                                     <PrChip issue={i} pr={p} wide />
                                     <a href={p.url} target="_blank" rel="noopener" className="truncate hover:underline">{p.title}</a>
+                                    <RiskBadge url={p.url} />
+                                    <AuthorizeMergeButton pr={p} />
                                     {p.repo && <Mono className="shrink-0 text-[11px] text-muted-foreground">{p.repo.split('/')[1]}#{p.number} → {p.base}</Mono>}
                                     {p.statusOverride && <span className="shrink-0 text-[10px] text-muted-foreground">(GitHub: {t(STATUS_META[p.statusOverride.basis].label)})</span>}
                                     <span className="ml-auto shrink-0 text-muted-foreground">{p.owner}</span>

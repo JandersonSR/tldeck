@@ -1,12 +1,14 @@
 // "Today" screen: everything the Tech Lead needs to see in one place.
-import { Bot, Flag, Landmark, ListChecks, PlayCircle, Server, ShieldAlert, Siren } from 'lucide-react';
+import { Activity, Bot, Flag, GitPullRequest, Landmark, ListChecks, PlayCircle, Server, ShieldAlert, Siren } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { BlockCard, Dot, Pill } from '@/components/common';
 import { useAgentSessionsContext } from '@/hooks/use-agent-sessions';
 import { ago } from '@/lib/format';
 import { BlockersBlock, DailyBlock, PrsBlock, QueueBlock, ReviewsBlock } from '../board/blocks';
 import { useRuns } from '@/hooks/use-runs';
+import { useAttention } from '@/hooks/use-attention';
 import { useStaffAlerts } from '@/hooks/use-staff';
+import { ATTENTION_TEXT } from './attention';
 import { RunStatusPill } from '../runs/runs-view';
 import { TaskPhasePill } from '../runs/task-detail';
 import { fmtCost } from '@/lib/format';
@@ -37,7 +39,7 @@ function RunsBlock({ goTo }: { goTo: (v: OverviewTarget, id?: string) => void })
   );
 }
 
-export type OverviewTarget = 'agents' | 'settings' | 'deploy' | 'runs' | 'product' | 'infra' | 'incidents' | 'decisions' | 'queue';
+export type OverviewTarget = 'agents' | 'settings' | 'deploy' | 'runs' | 'product' | 'infra' | 'incidents' | 'decisions' | 'queue' | 'metrics' | 'trace' | 'report';
 
 function AgentsBlock({ goTo }: { goTo: (v: OverviewTarget) => void }) {
   const { sessions } = useAgentSessionsContext();
@@ -77,6 +79,7 @@ function AgentsBlock({ goTo }: { goTo: (v: OverviewTarget) => void }) {
 /** What needs Staff attention: incidents, late actions, postmortems, stalled decisions and product stages. */
 function StaffBlock({ goTo }: { goTo: (v: OverviewTarget) => void }) {
   const q = useStaffAlerts();
+  const attention = useAttention().data?.items ?? [];
   const d = q.data;
   if (!d?.configured) return null;
   const inc = d.incidents!; const dec = d.decisions!;
@@ -92,6 +95,9 @@ function StaffBlock({ goTo }: { goTo: (v: OverviewTarget) => void }) {
   for (const i of d.initiatives ?? []) {
     const parts = [i.late ? t('{n} late', { n: i.late }) : '', i.blocked ? t('{n} blocked', { n: i.blocked }) : '', i.highRisks ? t('{n} high risk(s)', { n: i.highRisks }) : ''].filter(Boolean);
     if (parts.length) rows.push({ icon: Flag, text: `${i.name}: ${parts.join(' · ')}`, tone: i.late || i.blocked ? 'danger' : 'warning', to: 'product' });
+  }
+  for (const a of attention) {
+    rows.push({ icon: a.kind.startsWith('ci_') || a.kind.startsWith('slo_') ? Activity : GitPullRequest, text: t(ATTENTION_TEXT[a.kind], a.vars), tone: a.tone, to: a.to });
   }
   return (
     <BlockCard icon={ShieldAlert} title={t('Attention')} count={rows.length || undefined} countTone={rows.some(r => r.tone === 'danger') ? 'danger' : 'warning'} className="!min-h-0">

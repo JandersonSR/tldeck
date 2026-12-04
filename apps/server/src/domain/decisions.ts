@@ -14,7 +14,11 @@ export interface Decision {
   url?: string | undefined; repo?: string | undefined; path?: string | undefined;
   context?: string | undefined; decision?: string | undefined;
   decideBy?: string | undefined; decidedAt?: string | undefined; date?: string | undefined;
-  source: 'manual' | 'repo';
+  source: 'manual' | 'repo' | 'kaizen';
+  /** Links to the chain this decision came from (PRs, incidents, report). */
+  links?: string[] | undefined;
+  /** Set when the decision was adopted from a weekly-report kaizen proposal (follow-up compares the metric to its baseline). */
+  origin?: { kind: 'kaizen'; week: string; proposalId: string; metric: string; baseline: number | null; unit: 'ms' | 'ratio' | 'count' } | undefined;
   createdAt: Date | string; updatedAt: Date | string;
 }
 

@@ -24,7 +24,7 @@ export class GitHubClient {
   }
 
   /** REST (for what GraphQL does not cover, e.g. creating a PENDING review). Response validated with Zod. */
-  async rest<T>(method: 'GET' | 'POST', pathname: string, schema: z.ZodType<T>, body?: unknown): Promise<T> {
+  async rest<T>(method: 'GET' | 'POST' | 'PUT',pathname: string, schema: z.ZodType<T>, body?: unknown): Promise<T> {
     const res = await fetch(`https://api.github.com${pathname}`, {
       method,
       headers: {
@@ -38,7 +38,7 @@ export class GitHubClient {
     const data = (await res.json().catch(() => ({}))) as { message?: string; errors?: Array<{ message?: string } | string> };
     if (!res.ok) {
       const detail = data.errors?.map(e => (typeof e === 'string' ? e : e.message)).filter(Boolean).join('; ');
-      throw Object.assign(new Error(`GitHub ${res.status}: ${data.message ?? 'erro'}${detail ? ` (${detail})` : ''}`), { statusCode: res.status === 422 ? 409 : 502 });
+      throw Object.assign(new Error(`GitHub ${res.status}: ${data.message ?? 'erro'}${detail ? ` (${detail})` : ''}`), { statusCode: [405, 409, 422].includes(res.status) ? 409 : 502 });
     }
     return schema.parse(data);
   }

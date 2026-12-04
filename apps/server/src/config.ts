@@ -159,6 +159,35 @@ const EnvSchema = z.object({
   OFFICE_LEDGER_DAYS: intWithDefault(90, 7, 3650),
   OFFICE_AUDIT_DAYS: intWithDefault(180, 30, 3650),
   OFFICE_POLL_SEC: intWithDefault(20, 10, 600),
+
+  RISK_CRITICAL_PATHS: optStr,
+  RISK_HIGH_SCORE: intWithDefault(6, 1, 50),
+  RISK_MEDIUM_SCORE: intWithDefault(3, 1, 50),
+  RISK_HOT_MIN_PRS: intWithDefault(4, 2, 100),
+  RISK_NEW_AUTHOR_PRS: intWithDefault(3, 1, 100),
+  MERGE_AUTHORIZE: z.preprocess(empty, z.enum(['on', 'off']).default('off')),
+  MERGE_METHOD: z.preprocess(empty, z.enum(['repo', 'squash', 'merge', 'rebase']).default('repo')),
+  TRACE_SUSPECT_HOURS: intWithDefault(48, 1, 720),
+  TRACE_SERVICE_REPOS: optStr,
+  REPORT_NOTIFY_AT: optStr,
+  WIP_LIMIT_PER_PERSON: z.preprocess(empty, z.coerce.number().int().min(1).max(50).optional()),
+  STALE_PR_PERCENTILE: intWithDefault(85, 50, 99),
+  STALE_PR_MIN_SAMPLES: intWithDefault(10, 1, 1000),
+  STALE_PR_FALLBACK_HOURS: intWithDefault(48, 1, 720),
+  CI_REPOS: optStr,
+  CI_POLL_MIN: intWithDefault(30, 5, 1440),
+  CI_LOOKBACK_DAYS: intWithDefault(14, 1, 90),
+  CI_FAIL_RATE_WARN: intWithDefault(20, 1, 100),
+  CI_FLAKY_WARN: intWithDefault(3, 1, 1000),
+  SLO_FILE: optStr,
+  SLO_POLL_MIN: intWithDefault(10, 1, 1440),
+  SLO_FREEZE_AT: intWithDefault(100, 1, 1000),
+  PROMETHEUS_URL: optStr,
+  PROMETHEUS_TOKEN: optStr,
+  WEBHOOKS_PORT: z.preprocess(empty, z.coerce.number().int().min(1024).max(65535).optional()),
+  WEBHOOKS_GITHUB_SECRET: optStr,
+  WEBHOOKS_SECRET: optStr,
+  WEBHOOKS_SIG_HEADER: z.preprocess(empty, z.string().trim().toLowerCase().default('x-tldeck-signature')),
 });
 
 export const SKILL_ROLES = ['review', 'reviewInbox', 'daily', 'dailyDigest'] as const;
@@ -247,6 +276,22 @@ export interface Config {
     maxRunsPerAgentDay?: number | undefined; maxUsdPerAgentMonth?: number | undefined;
     engine: 'session' | 'api'; ledgerDays: number; auditDays: number; pollSec: number;
   };
+  /** Review routing by risk: critical path globs and score thresholds. */
+  risk: { criticalPaths: string[]; highScore: number; mediumScore: number; hotMinPrs: number; newAuthorPrs: number };
+  /** Authorize merge from the deck: off unless MERGE_AUTHORIZE=on. method 'repo' = the repository default. */
+  merge: { enabled: boolean; method: 'repo' | 'squash' | 'merge' | 'rebase' };
+  /** Traceability: how far back a deploy is a suspect, and which repos belong to which service. */
+  trace: { suspectHours: number; serviceRepos: Array<{ service: string; repos: string[] }> };
+  /** Weekly report: Monday HH:MM (local); undefined = no notification. */
+  report: { notifyAt: string | undefined };
+  /** Flow health: WIP limit per person (undefined = off) and stale-PR thresholds. */
+  flow: { wipLimit: number | undefined; stalePercentile: number; staleMinSamples: number; staleFallbackHours: number };
+  /** CI health (GitHub Actions): repos (empty = those seen in the PRs), polling and warning thresholds. */
+  ci: { repos: string[]; pollMin: number; lookbackDays: number; failRateWarn: number; flakyWarn: number };
+  /** SLOs and error budget: definitions file (undefined = off) and the optional Prometheus source. */
+  slo: { file: string | undefined; pollMin: number; freezeAt: number; prometheus: { url: string; token: string | undefined } | undefined };
+  /** Inbound webhooks: second listener on 127.0.0.1 (undefined port = off). */
+  webhooks: { port: number | undefined; githubSecret: string | undefined; secret: string | undefined; sigHeader: string };
 }
 
 /** Test/build commands the agent may run in the worktree (prefixes; the rest is denied). */
@@ -277,6 +322,8 @@ function parseConfigRaw(env: NodeJS.ProcessEnv): Config {
   // CONTENT_LANG (INFRA_LANG is the older name); the demo follows DEMO_LANG.
   const isDemo = e.DEMO === '1' || e.DEMO === 'true';
   const contentLang = isDemo ? parseLang(e.DEMO_LANG, 'pt-BR') : parseLang(e.CONTENT_LANG ?? e.INFRA_LANG, 'en');
+  if (e.WEBHOOKS_PORT !== undefined && e.WEBHOOKS_PORT === e.AGENT_BOARD_PORT) throw new Error('WEBHOOKS_PORT must differ from AGENT_BOARD_PORT');
+  const webhooksPort = e.WEBHOOKS_PORT;
   return {
     port: e.AGENT_BOARD_PORT,
     webDevPort: e.AGENT_BOARD_WEB_DEV_PORT,
@@ -388,6 +435,31 @@ function parseConfigRaw(env: NodeJS.ProcessEnv): Config {
       auditDays: e.OFFICE_AUDIT_DAYS,
       pollSec: e.OFFICE_POLL_SEC,
     },
+    risk: {
+      criticalPaths: list(e.RISK_CRITICAL_PATHS, ';'), highScore: e.RISK_HIGH_SCORE, mediumScore: e.RISK_MEDIUM_SCORE,
+      hotMinPrs: e.RISK_HOT_MIN_PRS, newAuthorPrs: e.RISK_NEW_AUTHOR_PRS,
+    },
+    merge: { enabled: e.MERGE_AUTHORIZE === 'on', method: e.MERGE_METHOD },
+    trace: {
+      suspectHours: e.TRACE_SUSPECT_HOURS,
+      serviceRepos: pairs(e.TRACE_SERVICE_REPOS, ';', '=').map(p => ({ service: p.key, repos: list(p.value, '|') })),
+    },
+    report: { notifyAt: e.REPORT_NOTIFY_AT && /^([01]\d|2[0-3]):[0-5]\d$/.test(e.REPORT_NOTIFY_AT) ? e.REPORT_NOTIFY_AT : undefined },
+    flow: {
+      wipLimit: e.WIP_LIMIT_PER_PERSON, stalePercentile: e.STALE_PR_PERCENTILE,
+      staleMinSamples: e.STALE_PR_MIN_SAMPLES, staleFallbackHours: e.STALE_PR_FALLBACK_HOURS,
+    },
+    ci: {
+      repos: list(e.CI_REPOS), pollMin: e.CI_POLL_MIN, lookbackDays: e.CI_LOOKBACK_DAYS,
+      failRateWarn: e.CI_FAIL_RATE_WARN, flakyWarn: e.CI_FLAKY_WARN,
+    },
+    slo: {
+      file: e.SLO_FILE ? path.resolve(REPO_ROOT, e.SLO_FILE) : undefined, pollMin: e.SLO_POLL_MIN, freezeAt: e.SLO_FREEZE_AT,
+      prometheus: e.PROMETHEUS_URL ? { url: e.PROMETHEUS_URL.replace(/\/+$/, ''), token: e.PROMETHEUS_TOKEN } : undefined,
+    },
+    webhooks: {
+      port: webhooksPort, githubSecret: e.WEBHOOKS_GITHUB_SECRET, secret: e.WEBHOOKS_SECRET, sigHeader: e.WEBHOOKS_SIG_HEADER,
+    },
   };
 }
 
@@ -404,6 +476,10 @@ export function demoConfig(c: Config): Config {
     trackers: {},
     infra: { ...c.infra, digitalocean: undefined, heroku: undefined, azure: undefined, grafana: undefined, issabel: undefined },
     paths: { ...c.paths, featMaps: [] },
+    merge: { ...c.merge, enabled: false },
+    webhooks: { ...c.webhooks, port: undefined },
+    ci: { ...c.ci, repos: [] },
+    slo: { ...c.slo, file: undefined, prometheus: undefined },
   };
 }
 

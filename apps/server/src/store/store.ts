@@ -10,6 +10,7 @@ export const OWN_COLLECTIONS = [
   'deck_summaries', 'deck_runs', 'deck_prs',
   'deck_incidents', 'deck_decisions', 'deck_initiatives', 'deck_evals', 'deck_events', 'deck_activities', 'deck_agent_requests',
   'deck_office_ledger', 'deck_office_audit', 'deck_office_needs', 'deck_office_state',
+  'deck_pr_risk', 'deck_merge_audit', 'deck_reports',
 ] as const;
 export type OwnCollection = (typeof OWN_COLLECTIONS)[number];
 
@@ -130,6 +131,12 @@ export class DeckStore {
       ]),
       this.collection('deck_office_audit').createIndexes([{ key: { at: -1 }, name: 'at' }, { key: { agentId: 1, at: -1 }, name: 'agent_at' }]),
       this.collection('deck_office_needs').createIndexes([{ key: { status: 1, createdAt: -1 }, name: 'status_created' }]),
+      this.collection('deck_pr_risk').createIndexes([
+        { key: { url: 1 }, name: 'url', unique: true },
+        { key: { repo: 1, computedAt: -1 }, name: 'repo_computed' },
+      ]),
+      this.collection('deck_merge_audit').createIndexes([{ key: { at: -1 }, name: 'at' }, { key: { prUrl: 1, at: -1 }, name: 'pr_at' }]),
+      this.collection('deck_reports').createIndexes([{ key: { week: 1 }, name: 'week', unique: true }]),
     ]);
   }
 

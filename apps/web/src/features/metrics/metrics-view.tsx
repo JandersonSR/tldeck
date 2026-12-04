@@ -18,6 +18,9 @@ import { Tile } from './shared';
 import { TeamMetricsView } from './team-metrics-view';
 import { DoraView } from './dora-view';
 import { KnowledgeView } from './knowledge-view';
+import { FlowHealthView } from './flow-health-view';
+import { CiHealthView } from './ci-health-view';
+import { SloView } from './slo-view';
 
 const RANGES = ['1', '7', '30', '90'] as const;
 type Range = (typeof RANGES)[number];
@@ -86,7 +89,7 @@ function StackedBars({ perDay }: { perDay: Metrics['perDay'] }) {
   );
 }
 
-type MetricsTab = 'agents' | 'team' | 'dora' | 'knowledge' | 'quality';
+type MetricsTab = 'agents' | 'team' | 'dora' | 'knowledge' | 'quality' | 'flow' | 'ci' | 'slo';
 
 /** Metrics: agents (hooks), team flow, DORA, knowledge concentration and AI review quality. */
 export function MetricsView() {
@@ -100,6 +103,9 @@ export function MetricsView() {
           <TabsTrigger value="dora">DORA</TabsTrigger>
           <TabsTrigger value="knowledge">{t('Knowledge')}</TabsTrigger>
           <TabsTrigger value="quality">{t('AI quality')}</TabsTrigger>
+          <TabsTrigger value="flow">{t('Flow health')}</TabsTrigger>
+          <TabsTrigger value="ci">{t('CI health')}</TabsTrigger>
+          <TabsTrigger value="slo">SLOs</TabsTrigger>
         </TabsList>
       </Tabs>
       {tab === 'agents' && <AgentMetrics />}
@@ -107,6 +113,9 @@ export function MetricsView() {
       {tab === 'dora' && <DoraView />}
       {tab === 'knowledge' && <KnowledgeView />}
       {tab === 'quality' && <QualityView />}
+      {tab === 'flow' && <FlowHealthView />}
+      {tab === 'ci' && <CiHealthView />}
+      {tab === 'slo' && <SloView />}
     </div>
   );
 }

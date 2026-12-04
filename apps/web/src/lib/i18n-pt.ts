@@ -2,6 +2,15 @@
 // an optional "|context" suffix tells apart texts that are the same in English but not in Portuguese
 // (e.g. 'Open' as a verb vs 'Open|decisions' as a plural adjective). The suffix is never shown.
 // Keep the same {variables} as the key. i18n.test.ts checks both things.
+import { PT_R2, SERVER_PT_R2 } from './i18n-pt-r2';
+import { PT_RISK, SERVER_PT_RISK } from './i18n-pt-risk';
+import { PT_MERGE, SERVER_PT_MERGE } from './i18n-pt-merge';
+import { PT_TRACE, SERVER_PT_TRACE } from './i18n-pt-trace';
+import { PT_REPORT, SERVER_PT_REPORT } from './i18n-pt-report';
+import { PT_FLOW, SERVER_PT_FLOW } from './i18n-pt-flow';
+import { PT_CI, SERVER_PT_CI } from './i18n-pt-ci';
+import { PT_SLO, SERVER_PT_SLO } from './i18n-pt-slo';
+
 export const PT: Record<string, string> = {
   '(no output)': '(sem saída)',
   '+{n} blocker': '+{n} bloqueio',
@@ -1006,6 +1015,7 @@ export const PT: Record<string, string> = {
   'No agent card loaded.': 'Nenhuma ficha de agente carregada.',
   'Ledger': 'Registro',
   'No runs yet.': 'Nenhuma execução ainda.',
+  ...PT_R2, ...PT_RISK, ...PT_MERGE, ...PT_TRACE, ...PT_REPORT, ...PT_FLOW, ...PT_CI, ...PT_SLO,
 };
 
 // Fixed error messages the server returns (in English). The screen shows them in Portuguese when that is the
@@ -1056,4 +1066,5 @@ export const SERVER_PT: Record<string, string> = {
   'the task worktree no longer exists': 'a worktree da tarefa não existe mais',
   'this is a PR, not an issue': 'isto é um PR, não uma issue',
   'time limit reached': 'tempo máximo atingido',
+  ...SERVER_PT_R2, ...SERVER_PT_RISK, ...SERVER_PT_MERGE, ...SERVER_PT_TRACE, ...SERVER_PT_REPORT, ...SERVER_PT_FLOW, ...SERVER_PT_CI, ...SERVER_PT_SLO,
 };

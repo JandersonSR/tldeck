@@ -91,6 +91,7 @@ const DecisionFields = z.object({
   decision: Text(4000).optional(),
   decideBy: Day.optional(),
   decidedAt: Day.optional(),
+  links: z.array(Url).max(20),
 }).strict();
 const DecisionCreate = DecisionFields.partial().required({ title: true });
 const DecisionPatch = DecisionFields.partial();
