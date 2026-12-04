@@ -92,8 +92,8 @@ describe('listRepoNames', () => {
 
 describe('folderFromText', () => {
   it('finds the folder under the repos root in a Windows or POSIX path', () => {
-    expect(folderFromText('salvar em "C:\\Users\\agx\\reps\\capacitacao\\escuta\\Semanas"', 'C:\\Users\\agx\\reps')).toBe('capacitacao');
-    expect(folderFromText('fica em /reps/capacitacao', 'C:/Users/agx/reps')).toBe('capacitacao');
-    expect(folderFromText('sem caminho nenhum', 'C:/Users/agx/reps')).toBeUndefined();
+    expect(folderFromText('salvar em "C:\\Users\\dev\\reps\\handbook\\notes\\Semanas"', 'C:\\Users\\dev\\reps')).toBe('handbook');
+    expect(folderFromText('fica em /reps/handbook', 'C:/Users/dev/reps')).toBe('handbook');
+    expect(folderFromText('sem caminho nenhum', 'C:/Users/dev/reps')).toBeUndefined();
   });
 });

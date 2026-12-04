@@ -20,7 +20,7 @@ describe('demo mode', () => {
     const team = computeTeamMetrics(await repo.listForMetrics(since), 90);
     expect(team.summary.merged).toBeGreaterThan(10);
     const k = computeKnowledge((await repo.listForKnowledge(since)).flatMap(d => d.prs.map(p => ({ ...p }))), 90);
-    expect(k.repos.find(r => r.repo === 'acme/loans-api')!.reviewers[0]!.name).toBe('Janderson');
+    expect(k.repos.find(r => r.repo === 'acme/loans-api')!.reviewers[0]!.name).toBe('Diego');
     await store.close();
   });
 

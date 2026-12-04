@@ -136,7 +136,7 @@ export class Dispatcher {
     const cur = await this.requests.get(id);
     if (!cur || cur.status !== 'triaging') return; // cancelled meanwhile
     let triage = result.ok ? result.triage : undefined;
-    // The human named a folder under REPOS_ROOT ("...\reps\capacitacao\..."): that is the target, even for non-code work.
+    // The human named a folder under REPOS_ROOT ("...\reps\handbook\..."): that is the target, even for non-code work.
     if (triage && !triage.repo) {
       const folder = folderFromText(`${cur.userPrompt}
 ${cur.body}`, this.cfg.paths.reposRoot);
