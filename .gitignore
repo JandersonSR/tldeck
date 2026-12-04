@@ -7,6 +7,19 @@ coverage/
 *.tsbuildinfo
 .claude-brief-*.md
 
+# Local databases (the deck keeps its data outside the repo by default; never commit a copy)
+*.sqlite
+*.sqlite3
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Agent office: real agent cards, MCP config, ledger and any company-specific analysis stay local
+docs/agent-office/private/
+office/local/
+.office/
+
 # Playwright
 test-results/
 playwright-report/
