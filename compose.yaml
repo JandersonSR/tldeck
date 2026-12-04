@@ -1,0 +1,35 @@
+# TLDeck in Docker (local build; nothing is published to a registry).
+#
+# Before `docker compose up --build`:
+#  - create ./.env first (copy .env.example). If it does not exist Docker creates a
+#    DIRECTORY with that name and the mount breaks. It is mounted read-only.
+#  - the host port MUST equal the container port: the Host-header guard only accepts
+#    127.0.0.1/localhost:<port>. Change both through AGENT_BOARD_PORT, never one side only.
+#  - the port is published on 127.0.0.1 only. Do not change that to 0.0.0.0.
+#  - relative paths in .env (CATALOG_FILE, SLO_FILE, ...) are resolved from /config.
+#  - the image has no gh or claude CLI: set GITHUB_TOKEN; agent runs are not available here.
+services:
+  tldeck:
+    build: .
+    image: tldeck:local
+    ports:
+      - "127.0.0.1:${AGENT_BOARD_PORT:-9999}:${AGENT_BOARD_PORT:-9999}"
+    environment:
+      AGENT_BOARD_PORT: ${AGENT_BOARD_PORT:-9999}
+    volumes:
+      - tldeck-data:/data
+      - ./.env:/config/.env:ro
+      - ./office/local:/config/office/local:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    # Webhooks port (only if WEBHOOKS_PORT is set), also on 127.0.0.1:
+    # ports:
+    #   - "127.0.0.1:${WEBHOOKS_PORT:-9998}:${WEBHOOKS_PORT:-9998}"
+volumes:
+  tldeck-data: {}

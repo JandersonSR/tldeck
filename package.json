@@ -4,6 +4,28 @@
   "private": true,
   "description": "The local cockpit for Tech Leads who work with AI agents: team, queue, delivery and AI under control and measured.",
   "license": "MIT",
+  "bin": {
+    "tldeck": "bin/tldeck.mjs"
+  },
+  "files": [
+    "bin/",
+    "lib/",
+    "apps/server/package.json",
+    "apps/server/dist/",
+    "apps/web/dist/",
+    "docs/*.example.json",
+    "README.md",
+    "README.pt-BR.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ],
+  "dependencies": {
+    "@fastify/static": "^10.1.11",
+    "fastify": "^5.12.8",
+    "mongodb": "^7.9.0",
+    "yaml": "^2.9.1",
+    "zod": "^4.6.7"
+  },
   "workspaces": [
     "apps/server",
     "apps/web"
@@ -14,7 +36,8 @@
     "start": "node apps/server/dist/index.js",
     "typecheck": "npm run typecheck -w apps/server && npm run typecheck -w apps/web",
     "test": "npm run test:hooks && npm run test -w apps/server && npm run test -w apps/web",
-    "test:hooks": "node --test test/hook.test.js test/launch.test.js test/state.test.js test/usage.test.js ci/ai-review.test.mjs",
+    "test:hooks": "node --test test/hook.test.js test/launch.test.js test/state.test.js test/usage.test.js ci/ai-review.test.mjs test/bin.test.js",
+    "pack:check": "npm run build && npm pack --dry-run",
     "start:legacy": "node server.js",
     "demo": "node scripts/demo.mjs",
     "install-hooks": "node install.js",
