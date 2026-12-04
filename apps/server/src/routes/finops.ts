@@ -1,5 +1,11 @@
-// Routes for finops. Empty base (R3-0); the endpoints land in their package.
+// FinOps: AI cost and read-only cloud billing (process cost, never per person).
 import type { FastifyInstance } from 'fastify';
 import type { FinOpsService } from '../finops/service.js';
 
-export async function finopsRoutes(_app: FastifyInstance, _opts: { finops: FinOpsService }): Promise<void> {}
+export async function finopsRoutes(app: FastifyInstance, opts: { finops: Pick<FinOpsService, 'view' | 'refresh'> }): Promise<void> {
+  app.get('/api/finops', async () => opts.finops.view());
+  app.post('/api/finops/refresh', async () => {
+    await opts.finops.refresh();
+    return opts.finops.view();
+  });
+}
