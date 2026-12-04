@@ -45,7 +45,7 @@ Boas ferramentas já cobrem partes disso. Use-as se uma parte é tudo de que voc
 
 - O servidor escuta **só em 127.0.0.1**, confere o cabeçalho `Host` e exige `Origin` local e um cabeçalho próprio em toda escrita, então nenhum site aberto no navegador dispara ações.
 - **Dados pessoais são mascarados** (CPF, CNPJ, e-mails, telefones, cartões, dados bancários, renda, tokens) antes de qualquer texto ir para um modelo, para o banco ou para uma mensagem de erro.
-- **Nada é publicado sem o seu clique:** PR em rascunho, review pendente e parar um agente sempre pedem confirmação. O bot do Discord só lê.
+- **Nada é publicado sem o seu clique:** PR em rascunho, review pendente e parar um agente sempre pedem confirmação. A sincronização do Discord só lê; o Office (opcional, desligado por padrão) escreve só nos canais que você configurar.
 - Os agentes em segundo plano rodam isolados das suas configurações globais; os de review só leem.
 - Antes de usar no trabalho, confirme que a empresa permite as ferramentas de IA e as integrações que você ligar. Detalhes em [Privacidade e segurança](#privacidade-e-segurança).
 
@@ -162,7 +162,7 @@ Para colocar cards de agentes de exemplo num painel real, rode `npm run demo:ses
 
 ### Discord
 
-O painel lê o Discord por um bot privado com permissões **só de leitura**. Ele nunca envia mensagens.
+O painel sincroniza o Discord por um bot privado com permissões **só de leitura**; a sincronização nunca envia mensagens. O [Office](docs/agent-office/README.md) (opcional, desligado por padrão) é a única parte que escreve, e só nos canais de `OFFICE_CHANNELS` (threads, reações, respostas). Ele precisa de permissões extras (Send Messages, Send Messages in Threads, Create Public Threads, Add Reactions); veja o guia do Office.
 
 1. Discord Developer Portal → **New Application**.
 2. Aba **Bot**: **Reset Token** → `DISCORD_BOT_TOKEN`. Ative **Message Content Intent** e desative **Public Bot**.
@@ -192,9 +192,9 @@ Além do GitHub Issues (e do GitHub Projects para as datas de deploy), a fila e 
 
 Com as chaves dos projetos (`JIRA_PROJECT_KEYS=LOAN,CRM`, `LINEAR_TEAM_KEYS=ENG`), os PRs que citam uma chave no título, na branch ou na descrição ficam agrupados nessa issue em **PRs e deploy**, com o título, o estado e a data de deploy da ferramenta. Também dá para acompanhar uma issue digitando a chave (`LOAN-214`) ou o link.
 
-### Dados: SQLite local ou MongoDB
+### Dados: SQLite local (MongoDB opcional)
 
-Por padrão o painel guarda os dados num arquivo SQLite local (`~/.agent-board/data.db`, ou `AGENT_BOARD_DB`). Sem servidor e sem instalar nada. Preencha `MONGO_URI` (ou `MONGO_DATABASE_*`) para usar MongoDB, por exemplo para compartilhar os dados entre máquinas.
+Por padrão o painel guarda os dados num arquivo SQLite local (`~/.agent-board/data.db`, ou `AGENT_BOARD_DB`). Sem servidor e sem instalar nada. O MongoDB só é usado com `STORAGE=mongo` mais `MONGO_URI` (ou `MONGO_DATABASE_*`); uma URI sozinha não troca o armazenamento. Para levar dados do MongoDB para o SQLite, rode `npm run migrate:mongo-to-sqlite` (simulação) e depois de novo com `-- --apply`, com o painel parado. Ele só insere o que falta. Rode `npm run doctor` (com `-- --online` para validar os tokens do GitHub e do Discord) para conferir Node, armazenamento, tokens e o Office; ele nunca imprime valores secretos.
 
 O painel só escreve nas próprias coleções, `deck_summaries`, `deck_runs`, `deck_prs`, `deck_incidents`, `deck_decisions`, `deck_initiatives` e `deck_evals`, e o código impõe isso com uma lista permitida. Com MongoDB, use um banco e um usuário só do painel.
 
@@ -346,7 +346,7 @@ Variáveis de ambiente reais têm prioridade sobre o `.env`. Reinicie o servidor
 - O servidor escuta **só em 127.0.0.1**. Isso não é configurável.
 - Ele confere o cabeçalho `Host` (contra DNS rebinding). Toda escrita exige o cabeçalho `X-Agent-Board` e um `Origin` local, então nenhum site aberto no navegador consegue aprovar ferramentas, iniciar agentes ou abrir PRs.
 - **Dados pessoais são mascarados** (CPF, CNPJ, e-mails, telefones, cartões, dados bancários, renda, tokens) antes de qualquer texto ir para o modelo, para o banco ou para uma mensagem de erro. Padrões extras vão em `MASK_EXTRA_PATTERNS`.
-- O Discord é lido por um **bot só de leitura**. O painel nunca envia mensagens no Discord.
+- A sincronização do Discord usa um **bot só de leitura**. Só o Office opcional (desligado por padrão, ADR 0030) envia mensagens, e só nos canais que você configurar, sem mencionar ninguém.
 - As escritas no MongoDB ficam restritas às coleções do painel. Nenhum índice é criado em outras coleções.
 - Nada é postado no GitHub sem o seu clique: PR em rascunho e review pendente sempre pedem confirmação.
 - Os segredos ficam só no `.env`, que é ignorado pelo git. Nunca aparecem na tela nem nos logs.

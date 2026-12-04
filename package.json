@@ -22,7 +22,9 @@
     "install-cursor": "node install.js --cursor",
     "uninstall-cursor": "node install.js --cursor --uninstall",
     "demo:sessions": "node demo.js",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "doctor": "npm run doctor -w apps/server",
+    "migrate:mongo-to-sqlite": "npm run migrate:mongo-to-sqlite -w apps/server --"
   },
   "engines": {
     "node": ">=22.13"

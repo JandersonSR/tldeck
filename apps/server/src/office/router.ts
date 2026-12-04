@@ -1,0 +1,55 @@
+// Deterministic routing of a chat message to an agent. Only the owner commands the office; no model involved.
+import type { AgentCard } from './types.js';
+
+export interface RouteMessage {
+  authorId: string;
+  isBot: boolean;
+  channelId: string;
+  text: string;
+  /** User ids mentioned. */
+  mentions: string[];
+}
+
+export interface RouteContext {
+  ownerId: string | undefined;
+  botUserId: string;
+  channels: Array<{ role: string; id: string }>;
+  cards: AgentCard[];
+  paused: ReadonlySet<string>;
+}
+
+export type RouteDecision =
+  | { action: 'ignore'; reason: 'bot' | 'not_owner' | 'no_mention' | 'unknown_channel' }
+  | { action: 'ambiguous'; candidates: string[] }
+  | { action: 'unknown_agent' }
+  | { action: 'paused'; agentId: string }
+  | { action: 'run'; agentId: string; text: string };
+
+const TOKEN_RE = /(?:^|\s)agent:([a-z0-9][a-z0-9-]*)\b/i;
+
+export function routeMessage(msg: RouteMessage, ctx: RouteContext): RouteDecision {
+  if (msg.isBot) return { action: 'ignore', reason: 'bot' };
+  if (!ctx.ownerId || msg.authorId !== ctx.ownerId) return { action: 'ignore', reason: 'not_owner' };
+  const roles = ctx.channels.filter(c => c.id === msg.channelId).map(c => c.role);
+  if (!roles.length) return { action: 'ignore', reason: 'unknown_channel' };
+
+  const mentionRe = new RegExp(`<@!?${ctx.botUserId.replace(/\W/g, '')}>`, 'g');
+  const mentioned = msg.mentions.includes(ctx.botUserId) || new RegExp(mentionRe.source).test(msg.text);
+  const token = TOKEN_RE.exec(msg.text);
+  const clean = (t: string) => t.replace(mentionRe, ' ').replace(new RegExp(TOKEN_RE.source, 'gi'), ' ').replace(/\s+/g, ' ').trim();
+
+  const done = (agentId: string): RouteDecision =>
+    ctx.paused.has(agentId) ? { action: 'paused', agentId } : { action: 'run', agentId, text: clean(msg.text) };
+
+  if (token) {
+    const id = token[1]!.toLowerCase();
+    return ctx.cards.some(c => c.id === id) ? done(id) : { action: 'unknown_agent' };
+  }
+
+  const inChannel = ctx.cards.filter(c => c.triggers.channels.some(r => roles.includes(r)));
+  if (!inChannel.length) return mentioned ? { action: 'unknown_agent' } : { action: 'ignore', reason: 'no_mention' };
+  const eligible = inChannel.filter(c => !c.triggers.mention || mentioned);
+  if (!eligible.length) return { action: 'ignore', reason: 'no_mention' };
+  if (eligible.length > 1) return { action: 'ambiguous', candidates: eligible.map(c => c.id) };
+  return done(eligible[0]!.id);
+}

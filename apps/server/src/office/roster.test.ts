@@ -1,0 +1,98 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { loadRoster, parseCard } from './roster.js';
+
+const EXAMPLES = path.resolve(import.meta.dirname, '../../../../docs/agent-office/agentes');
+const read = (f: string) => fs.readFileSync(path.join(EXAMPLES, f), 'utf8');
+
+const MIN = (extra = '') => `---
+id: ${extra.includes('id:') ? 'x' : 'bot-a'}
+nome: A
+cargo: Role
+nivel: estagiario
+objetivo_continuo: Do things
+${extra}
+---
+Body`;
+
+describe('roster', () => {
+  it('loads the real support example (leading comments, one-key andon maps, interpolation)', () => {
+    const r = parseCard(read('suporte-n1.example.md'), 'suporte-n1.example.md', { OFFICE_MAX_USD_PER_AGENT_MONTH: '12.5' });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    const c = r.card;
+    expect(c.id).toBe('suporte-n1');
+    expect(c.level).toBe('intern');
+    expect(c.triggers).toEqual({ channels: ['support'], mention: true });
+    expect(c.tools.builtin).toEqual([]);
+    expect(c.tools.mcp.knowledge!.allow).toContain('kb_lookup');
+    expect(c.tools.mcp.knowledge!.deny).toEqual(['code_read_at_ref', 'code_grep_at_ref']);
+    expect(c.budget).toMatchObject({ model: 'sonnet', maxRunsDay: 60, maxUsdMonth: 12.5, timeoutMin: 4 });
+    expect(c.andon.length).toBe(6);
+    expect(c.permissions.forbidden.length).toBe(3);
+    expect(c.prompt).toMatch(/^# Papel/);
+  });
+
+  it('empty variable becomes null (no monthly cap)', () => {
+    const r = parseCard(read('suporte-n1.example.md'), 'suporte-n1.example.md', {});
+    expect(r.ok && r.card.budget.maxUsdMonth).toBeUndefined();
+  });
+
+  it('loads the real sentinel example, with andon written as one-key maps', () => {
+    const r = parseCard(read('sentinela.example.md'), 'sentinela.example.md', {});
+    expect(r.ok).toBe(true);
+    if (r.ok) {
+      expect(r.card.id).toBe('sentinela');
+      expect(Object.keys(r.card.tools.mcp)).toEqual(['tldeck', 'panels', 'knowledge']);
+      expect(r.card.andon[0]).toMatch(/^fonte indisponível/);
+    }
+  });
+
+  it('loads every example card that is valid for the MVP; the Read/Grep/Glob ones too', () => {
+    const roster = loadRoster(EXAMPLES, {});
+    expect(roster.cards.map(c => c.id)).toEqual(expect.arrayContaining(['suporte-n1', 'sentinela', 'revisor', 'cartografo', 'secretario', 'chefe-de-gabinete']));
+    expect(roster.errors).toEqual([]);
+  });
+
+  it('refuses a variable outside OFFICE_*', () => {
+    const r = parseCard(MIN('credenciais: [${GITHUB_TOKEN}]'), 'a.md', { GITHUB_TOKEN: 'x' });
+    expect(r).toMatchObject({ ok: false });
+    expect(JSON.stringify(r)).not.toContain('"x"');
+  });
+
+  it('does not interpolate inside comments', () => {
+    expect(parseCard(MIN('# ${SECRET} here'), 'a.md', {}).ok).toBe(true);
+  });
+
+  it('rejects Bash and other built-in tools', () => {
+    const r = parseCard(MIN('ferramentas:\n  builtin: [Read, Bash]'), 'a.md', {});
+    expect(r).toMatchObject({ ok: false });
+    expect(!r.ok && r.error).toMatch(/Bash/);
+  });
+
+  it('rejects levels other than estagiario', () => {
+    const r = parseCard(MIN().replace('estagiario', 'pleno'), 'a.md', {});
+    expect(r).toMatchObject({ ok: false });
+  });
+
+  it('rejects missing required keys and unknown keys are ignored', () => {
+    expect(parseCard('---\nid: a\n---\n', 'a.md', {})).toMatchObject({ ok: false });
+    expect(parseCard(MIN('whatever: 1'), 'a.md', {}).ok).toBe(true);
+  });
+
+  it('duplicate id is an error on the second file', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'roster-'));
+    try {
+      fs.writeFileSync(path.join(dir, 'a.md'), MIN());
+      fs.writeFileSync(path.join(dir, 'b.md'), MIN());
+      const r = loadRoster(dir, {});
+      expect(r.cards.length).toBe(1);
+      expect(r.errors[0]!.error).toMatch(/duplicate/);
+      expect(loadRoster(path.join(dir, 'missing'), {})).toEqual({ cards: [], errors: [] });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
