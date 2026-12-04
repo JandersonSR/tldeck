@@ -1,0 +1,37 @@
+{
+  "services": [
+    {
+      "id": "api",
+      "name": "Public API",
+      "repos": ["org/api"],
+      "owner": { "team": "platform", "role": "on-call", "contact": "https://chat.example.com/platform" },
+      "runbook": "https://runbooks.example.com/api",
+      "tier": 1,
+      "dependsOn": [],
+      "aliases": ["backend"],
+      "slos": ["api-availability"]
+    },
+    {
+      "id": "web",
+      "name": "Web app",
+      "repos": ["org/web"],
+      "owner": { "team": "frontend" },
+      "runbook": "https://runbooks.example.com/web",
+      "tier": 2,
+      "dependsOn": ["api"],
+      "aliases": ["frontend"],
+      "slos": []
+    },
+    {
+      "id": "worker",
+      "name": "Background worker",
+      "repos": ["org/worker"],
+      "owner": { "team": "platform" },
+      "runbook": "https://runbooks.example.com/worker",
+      "tier": 3,
+      "dependsOn": ["api"],
+      "aliases": [],
+      "slos": []
+    }
+  ]
+}
