@@ -1,7 +1,8 @@
 # Escritório de agentes (agent office)
 
-> Status: **proposta / desenho**. O módulo `office/` ainda não existe no código; as variáveis `OFFICE_*` do
-> `.env.example` estão marcadas como *planned*. Decisão registrada na [ADR 0029](../adr/0029-agent-office.md).
+> Status: **MVP implementado** (nível estagiário, só leitura). Decisões nas [ADR 0029](../adr/0029-agent-office.md)
+> e [ADR 0030](../adr/0030-office-chat-write-path.md). Júnior/pleno, MCP do TLDeck, cron/eventos nas fichas e
+> `OFFICE_PANELS` seguem como plano nas seções abaixo.
 
 O escritório transforma os agentes que o TLDeck já roda em segundo plano em "funcionários": cada um tem
 nome, cargo, objetivo contínuo, ferramentas, permissões, orçamento, indicadores e gestor, recebe pedidos
@@ -10,6 +11,29 @@ pelo chat do time (Discord ou Slack) e responde em thread.
 Este documento é **genérico**: nada aqui depende de empresa, cliente ou sistema específico. Tudo o que é
 específico de quem usa (canais, servidores MCP, painéis, fichas reais) entra por **variáveis de ambiente**
 e por arquivos locais **fora do git** (ver [Configuração e o que fica fora do git](#configuração-e-o-que-fica-fora-do-git)).
+
+## Ligar o MVP (passo a passo)
+
+O escritório é opcional e vem **desligado**. No MVP só o Discord é suportado (`CHAT_PROVIDER=discord`).
+
+1. **Ficha.** Copie um exemplo de [`agentes/`](agentes/) para a pasta de `OFFICE_AGENTS_DIR` (padrão `office/local/agentes/`, fora do git) e ajuste. O MVP aceita só `nivel: estagiario` e `ferramentas.builtin` dentro de `Read`, `Grep` e `Glob`; outra coisa faz a ficha ser recusada (o motivo aparece em *Office* e no `npm run doctor`). `${VAR}` na ficha só expande variáveis `OFFICE_*`. `credenciais` lista os nomes das variáveis que o agente pode receber: o processo do agente só enxerga essas (mais o básico do sistema), nunca o resto do `.env`.
+2. **MCP.** Se a ficha usa servidores MCP, declare-os em `OFFICE_MCP_CONFIG` (padrão `office/local/mcp.json`, formato `mcpServers` do Claude Code). Só os servidores citados na ficha são repassados ao agente.
+3. **Bot do Discord.** Use o bot privado do TLDeck e dê estas permissões nos canais de `OFFICE_CHANNELS`: *View Channels*, *Read Message History*, *Send Messages*, *Send Messages in Threads*, *Create Public Threads*, *Add Reactions*, e ligue o *Message Content Intent*. Se usar personas, o canal também precisa de webhooks (`OFFICE_PERSONA_WEBHOOKS`).
+4. **Variáveis.** `OFFICE_ENABLED=1`, `OFFICE_CHANNELS=papel=idDoCanal;...` e o dono (`OFFICE_OWNER_CHAT_USER_ID`, ou `DISCORD_MY_USER_ID`). Opcionais: `OFFICE_PERSONA_WEBHOOKS`, `OFFICE_DEBRIEF_INBOX`, `OFFICE_DIGEST_TIMES`, limites de orçamento, `OFFICE_POLL_SEC` (padrão 20 s).
+5. **Conferir.** `npm run doctor` (e `npm run doctor -- --online` para validar os tokens) mostra o que falta, sem imprimir valores.
+6. **Subir o TLDeck.** O primeiro ciclo roda `OFFICE_POLL_SEC` segundos depois de iniciar e só olha mensagens novas (de até 24 h, a partir de quando o deck subiu).
+
+### Como se comporta
+
+- **Só o dono comanda.** Mensagem de qualquer outra pessoa é ignorada. Mensagens dentro de threads não viram comando no MVP; o dono escreve no canal.
+- **Quem responde.** Mencione o bot e a ficha do papel do canal responde; o token `agent:<id>` escolhe a ficha e dispensa a menção. Uma ficha com `gatilhos.mencao: false` responde sem menção. Mais de uma candidata: 🛑, sem rodar. Agente pausado em *Office* também recebe 🛑.
+- **Reação e resposta.** 👀 pegou, resposta numa thread do pedido e ✅. Reply/citação do dono entra no prompt dentro de um envelope `untrusted`.
+- **Injection detectada** no texto do dono ou no citado: o agente **não roda**, 🛑 e um item em *Needs you*.
+- **Orçamento.** O menor entre ficha e `OFFICE_MAX_*` (sem nenhum: 20 execuções/dia e US$ 20/mês). Só conta o que rodou; pedido recusado não gasta. Estourou: 🛑 e item em *Needs you*.
+- **Andon.** Se o agente puxa o cordão: 🛑, item em *Needs you* e alerta (`office_andon`).
+- **Feedback.** 👍/👎 do dono na resposta do agente (até 72 h) vira precisão por agente.
+- **Digest** nos horários de `OFFICE_DIGEST_TIMES`; sem nada em aberto, não manda nada.
+- **Nenhum merge, nunca.** O escritório não tem caminho de merge nem de deploy.
 
 ## Princípios (decisões)
 
@@ -36,9 +60,8 @@ e por arquivos locais **fora do git** (ver [Configuração e o que fica fora do 
 | Estado `needs_you` + alert hub | `apps/web`, `notify/` | Coluna de decisões do dono |
 | Leitura de chat (Discord/Slack), GitHub, trackers e infra (só leitura) | `sources/`, `infra/` | Contexto para os agentes |
 
-**O que falta:** escrever no chat (hoje é só leitura, por design — exige ADR), roster de fichas,
-ledger/auditoria por agente, orçamento em dinheiro por agente, botão "Autorizar merge", servidor MCP do
-próprio TLDeck.
+**Já feito no MVP:** escrita no chat (ADR 0030), roster de fichas, ledger/auditoria, orçamento por agente,
+Needs you e digest. **O que falta:** níveis júnior/pleno, botão "Autorizar merge", servidor MCP do próprio TLDeck.
 
 ## Arquitetura
 

@@ -1,6 +1,6 @@
 # ADR 0029 — Agent office: background agents as single-owner "employees"
 
-- **Status:** proposed
+- **Status:** accepted
 - **Date:** 2026-12-04
 
 ## Context

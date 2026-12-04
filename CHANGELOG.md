@@ -5,6 +5,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/). Versions follow
 ## [Unreleased]
 
 ### Added
+- **Agent office MVP** (optional, off by default, `OFFICE_ENABLED`): agents defined by cards (`OFFICE_AGENTS_DIR`) answer the owner in Discord threads, lowest level only (read-only `Read`/`Grep`/`Glob`, MCP allowlists). Only the owner commands; deterministic routing by mention, `agent:<id>` token or channel role; prompt-injection detector and untrusted envelopes; per-agent budget, ledger, append-only audit, *Needs you* items, andon cord with an `office_andon` alert, thumbs up/down feedback, and a digest at `OFFICE_DIGEST_TIMES`. New *Office* screen (`G O`). The chat write path is a separate client limited to `OFFICE_CHANNELS` (ADR 0030). No merge, ever.
+- **`npm run doctor`:** checks Node, SQLite, storage, tokens (present/missing and kind, never values; `--online` validates GitHub and Discord) and the office setup; also warns at startup.
+- **`npm run migrate:mongo-to-sqlite`:** copies the deck's own collections from MongoDB into the SQLite file; dry run by default, `--apply` only inserts what is missing (ADR 0031).
+- **Panel route:** `GET /api/panel/issues` for the deploy panel, protected by `PANEL_READ_TOKEN` (`x-panel-token`), without internal fields.
 - **Agent office (design only):** proposal to run the background agents as single-owner "employees" with agent cards, autonomy levels, a deterministic *Needs you* digest, a ledger and an audit log. No automatic merge ever: the highest level only asks for *Authorize merge*, bound to the head SHA. Docs in `docs/agent-office/`, ADR 0029, planned `OFFICE_*` variables in `.env.example`. Local databases, real agent cards and private notes are git-ignored.
 - **Send to agents:** a paper-plane button on My queue issues and on Activity post-its sends the item to the agents with your instruction. Haiku triage without tools (repository, kind, risk, priority, acceptance criteria, or a question back to you), a priority queue and a dispatcher that starts the usual task flow when a slot is free. Only what you sent runs (`deck_agent_requests`). Optional plan auto-approval for low-risk, non-production work. Activities move to *Doing* and get the PR link. New `AGENT_MODEL_TRIAGE`, `AGENT_MODEL_TASK_HIGH`, `DISPATCH_INTERVAL_SEC`.
 - **Kit mode:** task runs load the uxtech-kit `claude/CLAUDE.md` and `claude/agents/*.md` subagents (`--append-system-prompt`, `--agents`) while staying isolated (`AGENT_KIT_MODE`).
@@ -27,11 +31,15 @@ Format based on [Keep a Changelog](https://keepachangelog.com/). Versions follow
 - **DigitalOcean app CPU and memory** (with `monitoring:read`), read at most every 5 minutes; without the scope the provider shows *partial* and the cards show sizes instead.
 
 ### Changed
+- **`STORAGE=auto` is always SQLite.** MongoDB is used only with `STORAGE=mongo` (ADR 0031, amends 0022).
 - DigitalOcean deployments are fetched again only when an app's deploy changes (fewer requests against the 5,000/hour limit).
 - **Code and data in English.** Comments, test names, log and error messages, agent prompts and the interface's source texts are now in English; the Portuguese interface comes from `i18n-pt.ts`. Fixed server errors are still shown in Portuguese when that is the language chosen.
 - **Collections renamed** from `painel_*` to `deck_*` (`painel_sessoes` → `deck_runs`, `painel_avaliacoes` → `deck_evals`, …). The first start renames them in place, in SQLite and MongoDB; nothing is copied or lost. If both an old and a new collection hold data, the old one is left untouched and a warning is logged.
 - **`CONTENT_LANG`** (`en` by default, or `pt-BR`) sets the language of what the deck writes by itself: agent answers, the PENDING review and draft PR bodies, alert titles and incident timelines. It replaces `INFRA_LANG`, which is still accepted. The CI pre-review defaults to English too (`language: pt-BR` to keep Portuguese).
 - Review prompt version `r2` and task prompt version `t2` (precision and recall are measured per version).
+
+### Security
+- **Runner environment allowlist:** office agents run with only the credentials listed in their card (plus the basic system variables); `ANTHROPIC_API_KEY` only with `OFFICE_ENGINE=api`. Card `${VAR}` expands only `OFFICE_*` variables.
 
 ### Added
 - **Infra in real time:** DigitalOcean, Heroku, Azure and Grafana read with read-only tokens. Resource status with CPU and memory history, firing alerts (sustained thresholds plus provider alerts), the deploy that may have caused each alert, and a timeline of status changes, alerts and deploys.

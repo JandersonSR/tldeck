@@ -1,0 +1,128 @@
+// Office storage: ledger, audit, "needs you" items and small state (cursors, pauses, digest slot).
+// Direct collection access with string _ids; only operators the local (SQLite) store supports; stats in JS.
+import { randomBytes } from 'node:crypto';
+import type { Collection, Document } from 'mongodb';
+import type { DeckStore } from '../store/store.js';
+import type { AuditEvent, LedgerEntry, NeedsItem } from './types.js';
+
+const newId = () => randomBytes(12).toString('hex');
+const strip = <T extends object>(o: T): T => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as T;
+
+export interface AgentStats { runs: number; costUsd: number; up: number; down: number; andons: number }
+
+export class LedgerRepo {
+  constructor(private readonly store: DeckStore) {}
+  private get col() { return this.store.collection('deck_office_ledger') as unknown as Collection<Document>; }
+
+  async create(entry: Omit<LedgerEntry, '_id'>): Promise<LedgerEntry> {
+    const doc = { _id: newId(), ...strip(entry) } as LedgerEntry;
+    await this.col.insertOne(doc as unknown as Document);
+    return doc;
+  }
+
+  async get(id: string): Promise<LedgerEntry | null> {
+    return (await this.col.findOne({ _id: id } as Document)) as unknown as LedgerEntry | null;
+  }
+
+  async update(id: string, set: Partial<Omit<LedgerEntry, '_id'>>): Promise<void> {
+    await this.col.updateOne({ _id: id } as Document, { $set: strip(set) });
+  }
+
+  async byMessageId(messageId: string): Promise<LedgerEntry | null> {
+    return (await this.col.findOne({ 'origin.messageId': messageId })) as unknown as LedgerEntry | null;
+  }
+
+  async recent(limit: number, agentId?: string): Promise<LedgerEntry[]> {
+    const filter: Document = agentId ? { agentId } : {};
+    return (await this.col.find(filter).sort({ createdAt: -1 }).limit(limit).toArray()) as unknown as LedgerEntry[];
+  }
+
+  /** Waiting runs, oldest first. */
+  async queued(): Promise<LedgerEntry[]> {
+    return (await this.col.find({ status: 'queued' }).sort({ createdAt: 1 }).toArray()) as unknown as LedgerEntry[];
+  }
+
+  /** Runs left 'running' by a previous process can never finish: mark them failed. */
+  async failOrphans(): Promise<number> {
+    const r = await this.col.updateMany({ status: 'running' }, { $set: { status: 'failed', error: 'interrupted by restart', endedAt: new Date() } });
+    return r.modifiedCount;
+  }
+
+  /** Entries answered (or given feedback) after `since` still count: stats are by creation date. */
+  async statsSince(agentId: string, since: Date): Promise<AgentStats> {
+    const docs = (await this.col.find({ agentId, createdAt: { $gte: since } }).toArray()) as unknown as LedgerEntry[];
+    const s: AgentStats = { runs: 0, costUsd: 0, up: 0, down: 0, andons: 0 };
+    for (const d of docs) {
+      if (d.status === 'refused' || d.status === 'queued') continue; // never ran: no cost, no use of the daily limit
+      s.runs++;
+      s.costUsd += d.costUsd ?? 0;
+      if (d.feedback === 'up') s.up++;
+      if (d.feedback === 'down') s.down++;
+      if (d.status === 'andon') s.andons++;
+    }
+    return s;
+  }
+
+  async prune(days: number, now = Date.now()): Promise<number> {
+    return (await this.col.deleteMany({ createdAt: { $lt: new Date(now - days * 86_400_000) } })).deletedCount;
+  }
+}
+
+export class AuditRepo {
+  constructor(private readonly store: DeckStore) {}
+  private get col() { return this.store.collection('deck_office_audit') as unknown as Collection<Document>; }
+
+  async append(e: Omit<AuditEvent, '_id' | 'at'> & { at?: Date }): Promise<void> {
+    await this.col.insertOne({ _id: newId(), ...strip({ ...e, at: e.at ?? new Date(), detail: e.detail.slice(0, 500) }) } as unknown as Document);
+  }
+
+  async recent(limit: number, agentId?: string): Promise<AuditEvent[]> {
+    const filter: Document = agentId ? { agentId } : {};
+    return (await this.col.find(filter).sort({ at: -1 }).limit(limit).toArray()) as unknown as AuditEvent[];
+  }
+
+  async prune(days: number, now = Date.now()): Promise<number> {
+    return (await this.col.deleteMany({ at: { $lt: new Date(now - days * 86_400_000) } })).deletedCount;
+  }
+}
+
+export class NeedsRepo {
+  constructor(private readonly store: DeckStore) {}
+  private get col() { return this.store.collection('deck_office_needs') as unknown as Collection<Document>; }
+
+  async create(item: Omit<NeedsItem, '_id' | 'status' | 'createdAt'> & { createdAt?: Date }): Promise<NeedsItem> {
+    const doc = { _id: newId(), ...strip(item), status: 'open', createdAt: item.createdAt ?? new Date() } as NeedsItem;
+    await this.col.insertOne(doc as unknown as Document);
+    return doc;
+  }
+
+  /** 'open' → open items; 'resolved' → done and dismissed. */
+  async list(status: 'open' | 'resolved', limit = 200): Promise<NeedsItem[]> {
+    const filter: Document = status === 'open' ? { status: 'open' } : { status: { $in: ['done', 'dismissed'] } };
+    return (await this.col.find(filter).sort({ createdAt: -1 }).limit(limit).toArray()) as unknown as NeedsItem[];
+  }
+
+  /** Resolves an OPEN item only; null when it does not exist or was already resolved. */
+  async resolve(id: string, resolution: 'done' | 'dismissed'): Promise<NeedsItem | null> {
+    const r = await this.col.findOneAndUpdate(
+      { _id: id, status: 'open' } as Document,
+      { $set: { status: resolution, resolution, resolvedAt: new Date() } },
+      { returnDocument: 'after' },
+    );
+    return r as unknown as NeedsItem | null;
+  }
+}
+
+export class StateRepo {
+  constructor(private readonly store: DeckStore) {}
+  private get col() { return this.store.collection('deck_office_state') as unknown as Collection<Document>; }
+
+  async get<T>(key: string): Promise<T | undefined> {
+    const d = await this.col.findOne({ _id: key } as Document);
+    return d ? (d.value as T) : undefined;
+  }
+
+  async set(key: string, value: unknown): Promise<void> {
+    await this.col.updateOne({ _id: key } as Document, { $set: { value, updatedAt: new Date() } }, { upsert: true });
+  }
+}

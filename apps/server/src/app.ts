@@ -19,6 +19,8 @@ import { staffRoutes } from './routes/staff.js';
 import { claudeAgentsRoutes } from './routes/claude-agents.js';
 import { infraRoutes } from './routes/infra.js';
 import { InfraService } from './infra/service.js';
+import { officeRoutes } from './routes/office.js';
+import { OfficeService } from './office/service.js';
 import { ClaudeAgents, DemoClaudeAgents } from './sources/claude-agents.js';
 import { peopleRoutes } from './routes/people.js';
 import { GitHubClient } from './sources/github.js';
@@ -90,6 +92,8 @@ export async function buildApp({ config, store = new DeckStore(config.mongo), se
     channels: config.demo.on ? {} : { os: createOsToast(config, app.log), ntfy: createNtfy(config.activities.ntfy, app.log, config.port) },
   });
   await app.register(alertsRoutes, { config, hub });
+  const office = new OfficeService(config, store, mask, app.log, hub);
+  await app.register(officeRoutes, { office });
   const notifier = new ActivityNotifier(config, store, app.log, hub);
   const views = new RequestViews(new RequestsRepo(store), new RunsRepo(store));
   await app.register(activitiesRoutes, { config, store, mask, notifier, views });
@@ -104,8 +108,8 @@ export async function buildApp({ config, store = new DeckStore(config.mongo), se
   if (startSync) app.addHook('onReady', async () => { await agents.init().catch(() => undefined); });
   if (startSync) {
     // onListen, not onReady: a second deck that fails to bind the port must not run jobs (or dispatch) in the background.
-    app.addHook('onListen', async () => { sync.start(); infra.start(); notifier.start(); if (!config.demo.on) dispatcher.start(); });
-    app.addHook('onClose', async () => { sync.stop(); infra.stop(); notifier.stop(); dispatcher.stop(); });
+    app.addHook('onListen', async () => { sync.start(); infra.start(); notifier.start(); if (!config.demo.on) { dispatcher.start(); void office.start(); } });
+    app.addHook('onClose', async () => { sync.stop(); infra.stop(); notifier.stop(); dispatcher.stop(); office.stop(); });
   }
 
   const webDist = path.join(REPO_ROOT, 'apps', 'web', 'dist');

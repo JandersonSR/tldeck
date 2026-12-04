@@ -45,7 +45,7 @@ Good tools already cover parts of this. Use them if one part is all you need; TL
 
 - The server listens **only on 127.0.0.1**, checks the `Host` header and requires a local `Origin` plus a custom header on every write, so no website you visit can trigger actions.
 - **Personal data is masked** (CPF, CNPJ, emails, phones, cards, bank data, income, tokens) before any text goes to a model, to the database or into an error message.
-- **Nothing is posted without your click:** draft PRs, pending reviews and stopping an agent always ask for confirmation. The Discord bot is read-only.
+- **Nothing is posted without your click:** draft PRs, pending reviews and stopping an agent always ask for confirmation. The Discord sync is read-only; the optional Office (off by default) writes only to the channels you configure.
 - Background agents run isolated from your global settings; review agents are read-only.
 - Before using it at work, check that your company allows the AI tools and integrations you turn on. Details in [Privacy and security](#privacy-and-security).
 
@@ -162,7 +162,7 @@ To add sample agent cards to a real board, run `npm run demo:sessions` in a seco
 
 ### Discord
 
-The board reads Discord through a private bot with **read-only** permissions. It never sends messages.
+The board syncs Discord through a private bot with **read-only** permissions; the sync never sends messages. The optional [Office](docs/agent-office/README.md) (off by default) is the only part that writes, and only to the channels in `OFFICE_CHANNELS` (threads, reactions, replies). It needs extra permissions (Send Messages, Send Messages in Threads, Create Public Threads, Add Reactions); see the Office guide.
 
 1. Discord Developer Portal → **New Application**.
 2. **Bot** tab: **Reset Token** → `DISCORD_BOT_TOKEN`. Turn on **Message Content Intent** and turn off **Public Bot**.
@@ -192,9 +192,9 @@ Besides GitHub Issues (and GitHub Projects for deploy dates), the queue and the 
 
 With the project keys (`JIRA_PROJECT_KEYS=LOAN,CRM`, `LINEAR_TEAM_KEYS=ENG`), PRs that mention a key in the title, branch or body are grouped under that issue in **PRs and deploys**, with the tracker's title, state and deploy date. You can also track an issue by typing its key (`LOAN-214`) or link.
 
-### Data: local SQLite or MongoDB
+### Data: local SQLite (MongoDB opt-in)
 
-By default the board keeps its data in a local SQLite file (`~/.agent-board/data.db`, or `AGENT_BOARD_DB`). No server, nothing to install. Set `MONGO_URI` (or `MONGO_DATABASE_*`) to use MongoDB instead, for example to share the data across machines.
+By default the board keeps its data in a local SQLite file (`~/.agent-board/data.db`, or `AGENT_BOARD_DB`). No server, nothing to install. MongoDB is used only with `STORAGE=mongo` plus `MONGO_URI` (or `MONGO_DATABASE_*`); a Mongo URI alone does not switch the storage. To move existing MongoDB data into SQLite, run `npm run migrate:mongo-to-sqlite` (dry run), then again with `-- --apply` after stopping the deck. It only inserts what is missing. Run `npm run doctor` (add `-- --online` to validate the GitHub and Discord tokens) to check Node, storage, tokens and the Office setup; it never prints secret values.
 
 The board only writes to its own collections, `deck_summaries`, `deck_runs`, `deck_prs`, `deck_incidents`, `deck_decisions`, `deck_initiatives` and `deck_evals`, enforced by an allowlist in code. With MongoDB, use a database and a user just for the board.
 
@@ -346,7 +346,7 @@ Real environment variables take priority over `.env`. Restart the server after c
 - The server listens on **127.0.0.1 only**. This is not configurable.
 - It checks the `Host` header (against DNS rebinding). Every write needs an `X-Agent-Board` header and a local `Origin`, so no website open in your browser can approve tool calls, start agents or open PRs.
 - **Personal data is masked** (CPF, CNPJ, emails, phones, cards, bank details, income, tokens) before any text goes to a model, to the database or to an error message. Extra patterns go in `MASK_EXTRA_PATTERNS`.
-- Discord is read through a **read-only bot**. The board never sends Discord messages.
+- Discord sync uses a **read-only bot**. Only the optional Office (off by default, ADR 0030) sends messages, and only in the channels you configure, never mentioning anyone.
 - MongoDB writes are limited to the board's own collections. No index is created on other collections.
 - Nothing is posted to GitHub without your click: draft PRs and pending reviews always ask for confirmation.
 - Secrets live only in `.env`, which is git-ignored. They are never shown on screen or logged.

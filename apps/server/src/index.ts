@@ -6,7 +6,14 @@ const { buildApp } = await import('./app.js');
 const { HOST } = await import('./http/security.js');
 const { DeckStore } = await import('./store/store.js');
 
+const { nodeCheck, rootEngines, runDoctor } = await import('./doctor/checks.js');
+
 const config = parseConfig();
+const node = nodeCheck(rootEngines(), process.version);
+if (node.state === 'error' && config.mongo.storage === 'sqlite') {
+  console.error(`${node.detail} (${node.hint ?? ''})`);
+  process.exit(1);
+}
 const store = new DeckStore(config.mongo);
 const app = await buildApp({ config, store, startSync: true });
 
@@ -23,3 +30,8 @@ process.on('SIGTERM', shutdown);
 
 await app.listen({ host: HOST, port: config.port });
 app.log.info(`TLDeck at http://localhost:${config.port}`);
+
+// Offline self-check: only warns, never blocks.
+runDoctor(config).then(checks => {
+  for (const c of checks) if (c.state === 'warn' || c.state === 'error') app.log.warn({ check: c.id, state: c.state }, `${c.label}: ${c.detail}`);
+}).catch(() => { /* the doctor never breaks the server */ });

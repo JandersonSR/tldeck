@@ -1,6 +1,6 @@
 # ADR 0022 — SQLite local como padrão e modo demonstração
 
-- **Status:** aceito
+- **Status:** aceito (alterado pela [ADR 0031](0031-sqlite-default-mongo-opt-in.md): `auto` passa a ser sempre SQLite; Mongo só com `STORAGE=mongo`)
 - **Data:** 2026-11-16
 
 ## Contexto

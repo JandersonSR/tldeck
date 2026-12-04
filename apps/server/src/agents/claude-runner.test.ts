@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildArgs, parseStreamLine } from './claude-runner.js';
+import { buildArgs, buildEnv, parseStreamLine } from './claude-runner.js';
 
 describe('buildArgs', () => {
   it('isolates the run and limits tools', () => {
@@ -54,5 +54,25 @@ describe('parseStreamLine', () => {
   it('ignores invalid lines and irrelevant events', () => {
     expect(parseStreamLine('not json').events).toEqual([]);
     expect(parseStreamLine(JSON.stringify({ type: 'rate_limit_event' })).events).toEqual([]);
+  });
+});
+
+describe('buildEnv', () => {
+  const base = { PATH: '/bin', HOME: '/h', ANTHROPIC_API_KEY: 'k', GITHUB_TOKEN: 'g', OFFICE_X: 'x', DISCORD_BOT_TOKEN: 'd' };
+
+  it('without allowlist keeps the environment but drops the API key', () => {
+    const env = buildEnv({}, base);
+    expect(env.GITHUB_TOKEN).toBe('g');
+    expect(env.ANTHROPIC_API_KEY).toBeUndefined();
+    expect(buildEnv({ keepApiKey: true }, base).ANTHROPIC_API_KEY).toBe('k');
+  });
+
+  it('with allowlist only passes the basics and the listed names', () => {
+    expect(buildEnv({ envAllowlist: ['OFFICE_X'] }, base)).toEqual({ PATH: '/bin', HOME: '/h', OFFICE_X: 'x' });
+  });
+
+  it('the API key only goes through with keepApiKey', () => {
+    expect(buildEnv({ envAllowlist: [], keepApiKey: true }, base).ANTHROPIC_API_KEY).toBe('k');
+    expect(buildEnv({ envAllowlist: ['ANTHROPIC_API_KEY'] }, base).ANTHROPIC_API_KEY).toBeUndefined();
   });
 });

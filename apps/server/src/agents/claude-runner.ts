@@ -26,6 +26,29 @@ export interface RunSpec {
   /** JSON Schema the final answer must follow (--json-schema). */
   jsonSchema?: object | undefined;
   persistSession?: boolean;   // allows "continue in the terminal" later
+  /** Office: when set, the child only gets the basic OS variables plus these names (nothing else from the deck's environment). */
+  envAllowlist?: string[] | undefined;
+  /** Office with the API engine: keeps ANTHROPIC_API_KEY (default removes it). */
+  keepApiKey?: boolean | undefined;
+}
+
+const BASE_ENV = [
+  'PATH', 'Path', 'PATHEXT', 'SystemRoot', 'ComSpec', 'HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH',
+  'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP', 'TMPDIR', 'LANG', 'XDG_CONFIG_HOME', 'CLAUDE_CONFIG_DIR',
+];
+
+/** Environment of the child process (pure). Without an allowlist: the deck's environment minus ANTHROPIC_API_KEY. */
+export function buildEnv(spec: Pick<RunSpec, 'envAllowlist' | 'keepApiKey'>, base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  if (!spec.envAllowlist) {
+    const env = { ...base };
+    if (!spec.keepApiKey) delete env.ANTHROPIC_API_KEY;
+    return env;
+  }
+  const env: NodeJS.ProcessEnv = {};
+  for (const name of [...BASE_ENV, ...spec.envAllowlist]) if (base[name] !== undefined) env[name] = base[name];
+  if (spec.keepApiKey && base.ANTHROPIC_API_KEY !== undefined) env.ANTHROPIC_API_KEY = base.ANTHROPIC_API_KEY;
+  else delete env.ANTHROPIC_API_KEY;
+  return env;
 }
 
 export type RunEvent =
@@ -121,10 +144,8 @@ export interface RunHandle { promise: Promise<RunResult>; cancel: () => void }
 
 export function runClaude(spec: RunSpec, onEvent: (e: RunEvent) => void, bin = 'claude'): RunHandle {
   fs.mkdirSync(spec.cwd, { recursive: true });
-  const env = { ...process.env };
-  delete env.ANTHROPIC_API_KEY;
   const child = spawn(bin, buildArgs(spec), {
-    cwd: spec.cwd, env, windowsHide: true, shell: false,
+    cwd: spec.cwd, env: buildEnv(spec, process.env), windowsHide: true, shell: false,
     stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32',
   });
 
