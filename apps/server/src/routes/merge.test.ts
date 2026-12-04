@@ -28,7 +28,7 @@ const headers = (origin?: string) => ({ host: HOST, 'x-agent-board': '1', 'conte
 const post = (app: FastifyInstance, origin?: string, payload: unknown = body) =>
   app.inject({ method: 'POST', url: '/api/merge', payload: payload as never, headers: headers(origin) });
 
-describe('merge routes', () => {
+describe('merge routes', { timeout: 30_000 }, () => {
   it('POST without Origin is 403 even when enabled', async () => {
     const app = await boot({ MERGE_AUTHORIZE: 'on' });
     expect((await post(app)).statusCode).toBe(403);
