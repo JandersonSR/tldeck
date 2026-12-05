@@ -94,6 +94,30 @@ describe('parseConfig', () => {
     expect(parseConfig({}).deploy.baseBranches).toEqual([]);
   });
 
+  it('always-on settings are off by default and keep the previous office behavior', () => {
+    const c = parseConfig({});
+    expect(c.ops).toEqual({ heartbeatUrl: undefined, heartbeatSec: 60, backupDir: undefined, backupHours: 6, backupKeep: 14 });
+    expect(c.office).toMatchObject({ enabled: false, maxAttempts: 3, maxRunsDay: undefined });
+  });
+
+  it('reads heartbeat, backup and queue limits', () => {
+    const c = parseConfig({
+      TLDECK_HEARTBEAT_URL: 'https://push.example.com/abc', TLDECK_HEARTBEAT_SEC: '120', TLDECK_BACKUP_DIR: '/data/backups',
+      TLDECK_BACKUP_HOURS: '12', TLDECK_BACKUP_KEEP: '5', OFFICE_MAX_ATTEMPTS: '4', OFFICE_MAX_RUNS_DAY: '50',
+    });
+    expect(c.ops).toMatchObject({ heartbeatUrl: 'https://push.example.com/abc', heartbeatSec: 120, backupHours: 12, backupKeep: 5 });
+    expect(c.ops.backupDir).toMatch(/backups$/);
+    expect(c.office).toMatchObject({ maxAttempts: 4, maxRunsDay: 50 });
+  });
+
+  it('refuses always-on values out of range', () => {
+    expect(() => parseConfig({ TLDECK_HEARTBEAT_SEC: '5' })).toThrow();
+    expect(() => parseConfig({ TLDECK_HEARTBEAT_SEC: '4000' })).toThrow();
+    expect(() => parseConfig({ TLDECK_BACKUP_HOURS: '0' })).toThrow();
+    expect(() => parseConfig({ TLDECK_BACKUP_HOURS: '169' })).toThrow();
+    expect(() => parseConfig({ OFFICE_MAX_ATTEMPTS: '0' })).toThrow();
+  });
+
   it('refuses limits out of range', () => {
     expect(() => parseConfig({ MAX_CONCURRENT_SESSIONS: '99' })).toThrow();
   });

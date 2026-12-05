@@ -21,6 +21,12 @@ export async function officeRoutes(app: FastifyInstance, opts: { office: OfficeS
     const item = await office.resolve(id, resolution);
     return item ?? reply.code(404).send({ error: 'item not found or already resolved' });
   });
+  // Kill switch: the office keeps ingesting and queueing, but runs nothing while paused.
+  app.post('/api/office/pause-all', async (req) => {
+    const { paused } = z.object({ paused: z.boolean() }).parse(req.body);
+    await office.pauseAll(paused);
+    return { ok: true, paused };
+  });
   app.post('/api/office/agents/:id/pause', async (req, reply) => {
     const { id } = z.object({ id: z.string().min(1).max(100) }).parse(req.params);
     const { paused } = z.object({ paused: z.boolean() }).parse(req.body);

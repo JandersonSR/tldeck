@@ -1,5 +1,6 @@
 // Office service: polls the owner's chat channels, routes messages to agents (cards), runs them one at a time
-// with budget and prompt-injection guards, answers in a thread and keeps the ledger and "needs you" items.
+// from a durable queue (retries, leases, usage-limit pause, kill switch) with budget and prompt-injection guards,
+// answers in a thread and keeps the ledger and "needs you" items.
 // Only the owner commands the office. Chat content is never posted outside the allowed channels and threads.
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -25,6 +26,7 @@ import { loadRoster, type Roster } from './roster.js';
 import { routeMessage } from './router.js';
 import { detectInjection } from './sanitize.js';
 import type { AgentCard, LedgerEntry, NeedsItem } from './types.js';
+import { backoffMs, detectLimit, isTransient } from './retry.js';
 
 type Mask = (s: string) => { text: string; total?: number };
 type Log = Pick<FastifyBaseLogger, 'warn' | 'error'>;
@@ -33,7 +35,11 @@ export type OfficeReader = Pick<ChatSource, 'messagesSince'>;
 export type OfficeWriter = Pick<OfficeDiscord, 'me' | 'getMessage' | 'react' | 'startThread' | 'send' | 'sendAsPersona' | 'reactionUsers'>;
 export type OfficeRun = (spec: RunSpec, onEvent: (e: RunEvent) => void) => RunHandle;
 
-export interface OfficeDeps { reader?: OfficeReader; writer?: OfficeWriter; run?: OfficeRun; now?: () => number }
+export interface OfficeDeps {
+  reader?: OfficeReader; writer?: OfficeWriter; run?: OfficeRun; now?: () => number;
+  /** false: no polling timer (tests drive `tick()`). */
+  poll?: boolean;
+}
 
 export type OfficeState = 'on' | 'off' | 'error';
 
@@ -52,6 +58,9 @@ const DAY = 86_400_000;
 const MAX_AGE_MS = DAY;           // older chat messages are never answered
 const FEEDBACK_WINDOW_MS = 72 * 3_600_000;
 const FEEDBACK_EVERY_MS = 60_000;
+const LEASE_MS = 120_000;
+const LEASE_RENEW_MS = 30_000;
+const NO_LIMIT_WAIT_MS = 30 * 60_000; // usage limit without a reset time in the message
 const EMOJI = { seen: '👀', ok: '✅', stop: '🛑', up: '👍', down: '👎' } as const;
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e)).split('\n')[0]!.slice(0, 300);
@@ -75,9 +84,9 @@ export class OfficeService {
   private draining: Promise<void> | undefined;
   private lastFeedbackAt = 0;
   private lastPruneAt = 0;
-  /** Quoted messages of queued runs (kept in memory; a restart drops them and the run goes without the quote). */
-  private readonly quotes = new Map<string, QuotedMessage[]>();
   private readonly active = new Set<RunHandle>();
+  private readonly poll: boolean;
+  private stopping = false;
 
   constructor(
     private readonly cfg: Config,
@@ -95,6 +104,7 @@ export class OfficeService {
     this.now = deps.now ?? Date.now;
     this.reader = deps.reader;
     this.writer = deps.writer;
+    this.poll = deps.poll ?? true;
   }
 
   private get o() { return this.cfg.office; }
@@ -120,7 +130,8 @@ export class OfficeService {
       const token = this.cfg.discord.token;
       this.writer ??= new OfficeDiscord(token!, new Set(this.channelIds()));
       this.reader ??= discordChat(token!, this.cfg.discord.guildId);
-      await this.ledgerRepo.failOrphans();
+      const rec = await this.ledgerRepo.recoverRunning(this.o.maxAttempts, new Date(this.now()));
+      if (rec.requeued || rec.failed) await this.audit.append({ agentId: 'none', kind: 'recovered', actor: 'system', detail: `${rec.requeued} requeued, ${rec.failed} failed after a restart` });
       this.reloadRoster();
       this.botUserId = (await this.writer.me()).id;
       await this.stateRepo.set('bot', { id: this.botUserId });
@@ -131,12 +142,16 @@ export class OfficeService {
     }
     this.state = 'on'; this.reason = undefined;
     this.startedAt = this.now();
-    this.timer = setInterval(() => void this.tick().catch(e => this.log.warn({ err: errMsg(e) }, 'office tick failed')), this.o.pollSec * 1000);
+    this.stopping = false;
+    if (this.poll) this.timer = setInterval(() => void this.tick().catch(e => this.log.warn({ err: errMsg(e) }, 'office tick failed')), this.o.pollSec * 1000);
   }
 
-  stop(): void {
+  /** Cancels running children and waits until their entries are back in the queue (without using an attempt). */
+  async stop(): Promise<void> {
+    this.stopping = true;
     clearInterval(this.timer);
     for (const h of this.active) h.cancel();
+    await this.idle();
   }
 
   private reloadRoster(): void {
@@ -151,7 +166,7 @@ export class OfficeService {
   // ---------- polling ----------
 
   async tick(): Promise<void> {
-    if (this.state !== 'on' || this.ticking) return;
+    if (this.state !== 'on' || this.ticking || this.stopping) return;
     this.ticking = true;
     try {
       this.reloadRoster();
@@ -189,6 +204,7 @@ export class OfficeService {
   }
 
   private async handleMessage(m: ChatMessage, paused: Set<string>): Promise<void> {
+    if (await this.ownerCommand(m)) return;
     const decision = routeMessage(
       { authorId: m.authorId, isBot: m.isBot, channelId: m.channelId, text: m.text, mentions: m.mentions },
       { ownerId: this.o.ownerId, botUserId: this.botUserId, channels: this.o.channels, cards: this.roster.cards, paused },
@@ -200,6 +216,8 @@ export class OfficeService {
       return;
     }
     if (await this.ledgerRepo.byMessageId(m.id)) return;
+    if (await this.claimedByBot(m)) return; // another deck on the same bot already took it
+    const quoted = await this.fetchQuote(m);
     const agentId = decision.agentId;
     const card = this.roster.cards.find(c => c.id === agentId)!;
     const text = decision.action === 'run' ? decision.text : m.text;
@@ -209,7 +227,8 @@ export class OfficeService {
       authorId: m.authorId, titleMasked: this.mask(titleOf(text)).text, requestMasked: this.mask(text).text,
       status: decision.action === 'paused' ? 'refused' : 'queued', refusal: decision.action === 'paused' ? 'paused' : undefined,
       model: card.budget.model, tools: [], denied: [], costUsd: 0, durationMs: 0, turns: 0, outputHash: '', replyIds: [], feedback: null,
-      maskedCount: this.mask(text).total ?? 0, createdAt: new Date(this.now()),
+      maskedCount: this.mask(text).total ?? 0, attempts: 0, priority: 0, trigger: { kind: 'chat' },
+      ...(quoted ? { quoted: [quoted] } : {}), createdAt: new Date(this.now()),
     });
     if (decision.action === 'paused') {
       await this.audit.append({ agentId, ledgerId: entry._id, kind: 'refused_paused', actor: 'system', detail: 'agent is paused' });
@@ -218,8 +237,29 @@ export class OfficeService {
     }
     await this.react(m, EMOJI.seen);
     await this.audit.append({ agentId, ledgerId: entry._id, kind: 'queued', actor: 'owner', detail: entry.titleMasked });
-    const quoted = await this.fetchQuote(m);
-    if (quoted) this.quotes.set(entry._id, [quoted]);
+  }
+
+  /** True when the bot already reacted 👀 (a second deck on the same bot got there first). Errors mean "not claimed". */
+  private async claimedByBot(m: ChatMessage): Promise<boolean> {
+    try {
+      const msg = await this.writer!.getMessage(m.channelId, m.id);
+      return !!msg.reactions?.some(r => r.me && r.emoji.name === EMOJI.seen);
+    } catch {
+      return false;
+    }
+  }
+
+  /** `!office pause|resume|status` from the owner in an office channel. Returns true when the message was a command. */
+  private async ownerCommand(m: ChatMessage): Promise<boolean> {
+    if (m.isBot || m.authorId !== this.o.ownerId || !this.channelIds().includes(m.channelId)) return false;
+    const cmd = /^!office (pause|resume|status)$/.exec(m.text.trim())?.[1];
+    if (!cmd) return false;
+    if (cmd !== 'status') await this.pauseAll(cmd === 'pause');
+    const q = await this.queueInfo();
+    const bits = [q.pausedAll ? 'paused' : 'running', `${q.queued} queued`, `${q.running} running`];
+    if (q.resumeAt) bits.push(`usage limit until ${new Date(q.resumeAt + this.cfg.team.tzOffsetMin * 60_000).toISOString().slice(11, 16)}`);
+    try { await this.writer!.send(m.channelId, `Office ${cmd === 'status' ? 'status' : cmd === 'pause' ? 'paused' : 'resumed'}: ${bits.join(', ')}.`); } catch (e) { this.log.warn({ err: errMsg(e) }, 'office command reply failed'); }
+    return true;
   }
 
   private async fetchQuote(m: ChatMessage): Promise<QuotedMessage | undefined> {
@@ -238,15 +278,23 @@ export class OfficeService {
 
   // ---------- running ----------
 
+  /** Why nothing may run now: the kill switch or a usage-limit window. */
+  private async gate(): Promise<'paused' | 'limit' | undefined> {
+    if ((await this.stateRepo.get<{ paused: boolean }>('office:pausedAll'))?.paused) return 'paused';
+    const lim = await this.stateRepo.get<{ at: number }>('office:resumeAt');
+    if (lim && lim.at > this.now()) return 'limit';
+    return undefined;
+  }
+
   private drain(): void {
     if (this.draining) return;
     this.draining = (async () => {
-      for (;;) {
-        const next = (await this.ledgerRepo.queued())[0];
+      while (!this.stopping && !(await this.gate())) {
+        const next = (await this.ledgerRepo.queued(this.now()))[0];
         if (!next) break;
         await this.process(next).catch(async e => {
           this.log.error({ err: errMsg(e) }, 'office run crashed');
-          await this.ledgerRepo.update(next._id, { status: 'failed', error: errMsg(e), endedAt: new Date(this.now()) }).catch(() => undefined);
+          await this.ledgerRepo.update(next._id, { status: 'failed', error: errMsg(e), endedAt: new Date(this.now()) }, ['leaseUntil']).catch(() => undefined);
         });
       }
     })().finally(() => { this.draining = undefined; });
@@ -271,10 +319,16 @@ export class OfficeService {
       await this.refuse(entry, msg, 'budget', 'budget', over);
       return;
     }
+    if (this.o.maxRunsDay !== undefined) {
+      const all = await this.ledgerRepo.runsSince(startOfLocalDay(nowMs, this.cfg.team.tzOffsetMin));
+      if (all >= this.o.maxRunsDay) {
+        await this.refuse(entry, msg, 'budget', 'budget', `office daily limit reached (${all}/${this.o.maxRunsDay} runs)`);
+        return;
+      }
+    }
 
     // 2. prompt injection (owner text and quoted messages): never reaches the model
-    const quoted = this.quotes.get(entry._id) ?? [];
-    this.quotes.delete(entry._id);
+    const quoted = entry.quoted ?? [];
     const flagged = detectInjection([entry.requestMasked, ...quoted.map(q => q.text)].join('\n'));
     if (flagged.flagged) {
       await this.refuse(entry, msg, 'injection', 'andon', `possible prompt injection (${flagged.rules.join(', ')})`);
@@ -282,12 +336,23 @@ export class OfficeService {
     }
 
     // 3. run
-    await this.ledgerRepo.update(entry._id, { status: 'running', startedAt: new Date(nowMs) });
+    await this.ledgerRepo.update(entry._id, { status: 'running', startedAt: new Date(nowMs), leaseUntil: new Date(nowMs + LEASE_MS) });
     const spec = this.buildSpec(card, entry, quoted);
     if ('error' in spec) {
       await this.fail(entry, msg, spec.error);
       return;
     }
+    const lease = setInterval(() => {
+      void this.ledgerRepo.update(entry._id, { leaseUntil: new Date(this.now() + LEASE_MS) }).catch(() => undefined);
+    }, LEASE_RENEW_MS);
+    try {
+      await this.execute(entry, card, msg, spec);
+    } finally {
+      clearInterval(lease);
+    }
+  }
+
+  private async execute(entry: LedgerEntry, card: AgentCard, msg: { channelId: string; id: string }, spec: RunSpec): Promise<void> {
     const used = new Set<string>();
     const denied = new Set<string>();
     const handle = this.run(spec, e => {
@@ -300,8 +365,23 @@ export class OfficeService {
       tools: [...used], denied: [...denied], costUsd: result.usage?.costUsd ?? 0, durationMs: result.usage?.durationMs ?? 0,
       turns: result.usage?.turns ?? 0,
     };
+    if (result.sessionId) await this.ledgerRepo.update(entry._id, { sessionId: result.sessionId });
     if (!result.ok) {
       await this.ledgerRepo.update(entry._id, meta);
+      // Shutdown: the run was cut short on purpose, so it goes back to the queue and keeps its attempts.
+      if (this.stopping && result.cancelled) {
+        await this.requeue(entry, { delayMs: 0, countAttempt: false, why: 'stopped with the server' });
+        return;
+      }
+      const limit = detectLimit(result.error, result.resultText, this.now(), NO_LIMIT_WAIT_MS);
+      if (limit) {
+        await this.hitLimit(entry, limit.resumeAt);
+        return;
+      }
+      if (isTransient(result, entry.attempts) && entry.attempts + 1 < this.o.maxAttempts) {
+        await this.requeue(entry, { delayMs: backoffMs(entry.attempts), countAttempt: true, why: result.error ?? 'transient failure' });
+        return;
+      }
       await this.fail(entry, msg, result.error ?? 'run failed');
       return;
     }
@@ -312,6 +392,31 @@ export class OfficeService {
       return;
     }
     await this.answer(entry, card, msg, parsed.value, meta);
+  }
+
+  /** Back to the queue, optionally waiting `delayMs` (retry backoff). */
+  private async requeue(entry: LedgerEntry, o: { delayMs: number; countAttempt: boolean; why: string }): Promise<void> {
+    const attempts = entry.attempts + (o.countAttempt ? 1 : 0);
+    await this.ledgerRepo.update(
+      entry._id,
+      { status: 'queued', attempts, ...(o.delayMs ? { notBefore: new Date(this.now() + o.delayMs) } : {}), ...(o.countAttempt ? { error: this.mask(o.why).text.slice(0, 300) } : {}) },
+      ['startedAt', 'leaseUntil', ...(o.delayMs ? [] : ['notBefore' as const])],
+    );
+    await this.audit.append({ agentId: entry.agentId, ledgerId: entry._id, kind: 'requeued', actor: 'system', detail: this.mask(o.why).text });
+  }
+
+  /** Usage or rate limit: nothing runs until `resumeAt`; the entry waits without using an attempt; the owner is told once per window. */
+  private async hitLimit(entry: LedgerEntry, resumeAt: number): Promise<void> {
+    const prev = await this.stateRepo.get<{ at: number }>('office:resumeAt');
+    const sameWindow = !!prev && prev.at > this.now();
+    await this.stateRepo.set('office:resumeAt', { at: Math.max(resumeAt, prev?.at ?? 0) });
+    await this.ledgerRepo.update(entry._id, { status: 'queued', notBefore: new Date(resumeAt) }, ['startedAt', 'leaseUntil']);
+    await this.audit.append({ agentId: entry.agentId, ledgerId: entry._id, kind: 'limit', actor: 'system', detail: 'usage or rate limit reached; queue paused' });
+    if (sameWindow) return;
+    await this.needsRepo.create({
+      kind: 'limit', agentId: entry.agentId, ledgerId: entry._id, title: 'Usage limit reached',
+      detail: `The office pauses until ${new Date(resumeAt).toISOString()} and then continues the queue.`, link: entry.origin.url,
+    });
   }
 
   private buildSpec(card: AgentCard, entry: LedgerEntry, quoted: QuotedMessage[]): RunSpec | { error: string } {
@@ -336,6 +441,7 @@ export class OfficeService {
       prompt, appendSystemPrompt, cwd: path.join(os.homedir(), '.agent-board', 'office', card.id), model: card.budget.model,
       tools: card.tools.builtin, allowedTools, disallowedTools, mcpConfig, jsonSchema: officeOutputSchema,
       timeoutMs: card.budget.timeoutMin * 60_000, envAllowlist: card.credentials, keepApiKey: this.o.engine === 'api',
+      ...(entry.resumeSessionId ? { resumeSessionId: entry.resumeSessionId, persistSession: true } : {}),
     };
   }
 
@@ -348,7 +454,7 @@ export class OfficeService {
 
   private async fail(entry: LedgerEntry, msg: { channelId: string; id: string }, error: string): Promise<void> {
     const masked = this.mask(error).text.slice(0, 300);
-    await this.ledgerRepo.update(entry._id, { status: 'failed', error: masked, endedAt: new Date(this.now()) });
+    await this.ledgerRepo.update(entry._id, { status: 'failed', error: masked, endedAt: new Date(this.now()) }, ['leaseUntil']);
     await this.react(msg, EMOJI.stop);
     await this.audit.append({ agentId: entry.agentId, ledgerId: entry._id, kind: 'failed', actor: 'agent', detail: masked });
   }
@@ -385,7 +491,7 @@ export class OfficeService {
     await this.ledgerRepo.update(entry._id, {
       ...meta, status: andon ? 'andon' : 'answered', andonReason: reason, replyIds, outputHash: createHash('sha256').update(text).digest('hex'),
       origin: { ...entry.origin, threadId }, endedAt: new Date(this.now()),
-    });
+    }, ['leaseUntil']);
     await this.react(msg, andon ? EMOJI.stop : EMOJI.ok);
     await this.audit.append({ agentId: card.id, ledgerId: entry._id, kind: andon ? 'andon' : 'answered', actor: 'agent', detail: reason ?? entry.titleMasked });
     if (andon) {
@@ -490,6 +596,21 @@ export class OfficeService {
     await this.stateRepo.set(`agent:${id}`, { paused });
     await this.audit.append({ agentId: id, kind: paused ? 'paused' : 'resumed', actor: 'owner', detail: paused ? 'paused from the deck' : 'resumed from the deck' });
     return true;
+  }
+
+  /** Kill switch: still ingests and queues, runs nothing while paused. */
+  async pauseAll(paused: boolean): Promise<void> {
+    await this.stateRepo.set('office:pausedAll', { paused });
+    await this.audit.append({ agentId: 'none', kind: paused ? 'paused_all' : 'resumed_all', actor: 'owner', detail: paused ? 'office paused' : 'office resumed' });
+  }
+
+  async queueInfo(): Promise<{ queued: number; running: number; pausedAll: boolean; resumeAt?: number }> {
+    const lim = await this.stateRepo.get<{ at: number }>('office:resumeAt');
+    return {
+      queued: await this.ledgerRepo.countByStatus('queued'), running: await this.ledgerRepo.countByStatus('running'),
+      pausedAll: !!(await this.stateRepo.get<{ paused: boolean }>('office:pausedAll'))?.paused,
+      ...(lim && lim.at > this.now() ? { resumeAt: lim.at } : {}),
+    };
   }
 
   needs(status: 'open' | 'resolved'): Promise<NeedsItem[]> { return this.needsRepo.list(status); }

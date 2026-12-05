@@ -159,6 +159,13 @@ const EnvSchema = z.object({
   OFFICE_LEDGER_DAYS: intWithDefault(90, 7, 3650),
   OFFICE_AUDIT_DAYS: intWithDefault(180, 30, 3650),
   OFFICE_POLL_SEC: intWithDefault(20, 10, 600),
+  OFFICE_MAX_ATTEMPTS: intWithDefault(3, 1, 10),
+  OFFICE_MAX_RUNS_DAY: z.preprocess(empty, z.coerce.number().int().min(1).max(10000).optional()),
+  TLDECK_HEARTBEAT_URL: optStr,
+  TLDECK_HEARTBEAT_SEC: intWithDefault(60, 15, 3600),
+  TLDECK_BACKUP_DIR: optStr,
+  TLDECK_BACKUP_HOURS: intWithDefault(6, 1, 168),
+  TLDECK_BACKUP_KEEP: intWithDefault(14, 1, 1000),
 });
 
 export const SKILL_ROLES = ['review', 'reviewInbox', 'daily', 'dailyDigest'] as const;
@@ -246,7 +253,13 @@ export interface Config {
     debriefInbox?: string | undefined; digestTimes: string[];
     maxRunsPerAgentDay?: number | undefined; maxUsdPerAgentMonth?: number | undefined;
     engine: 'session' | 'api'; ledgerDays: number; auditDays: number; pollSec: number;
+    /** Runs interrupted or failing for transient reasons are retried up to this many attempts. */
+    maxAttempts: number;
+    /** Daily cap of runs across all agents (on top of the per-agent budget). */
+    maxRunsDay?: number | undefined;
   };
+  /** Always-on server mode: heartbeat to a push monitor and periodic SQLite backups (both off by default). */
+  ops: { heartbeatUrl: string | undefined; heartbeatSec: number; backupDir: string | undefined; backupHours: number; backupKeep: number };
 }
 
 /** Test/build commands the agent may run in the worktree (prefixes; the rest is denied). */
@@ -387,6 +400,13 @@ function parseConfigRaw(env: NodeJS.ProcessEnv): Config {
       ledgerDays: e.OFFICE_LEDGER_DAYS,
       auditDays: e.OFFICE_AUDIT_DAYS,
       pollSec: e.OFFICE_POLL_SEC,
+      maxAttempts: e.OFFICE_MAX_ATTEMPTS,
+      maxRunsDay: e.OFFICE_MAX_RUNS_DAY,
+    },
+    ops: {
+      heartbeatUrl: e.TLDECK_HEARTBEAT_URL, heartbeatSec: e.TLDECK_HEARTBEAT_SEC,
+      backupDir: e.TLDECK_BACKUP_DIR ? path.resolve(REPO_ROOT, e.TLDECK_BACKUP_DIR) : undefined,
+      backupHours: e.TLDECK_BACKUP_HOURS, backupKeep: e.TLDECK_BACKUP_KEEP,
     },
   };
 }

@@ -986,6 +986,7 @@ export const PT: Record<string, string> = {
   'Andon': 'Andon',
   'Budget': 'Orçamento',
   'Proposal': 'Proposta',
+  'Usage limit': 'Limite de uso',
   'Resolve': 'Resolver',
   'Runs today': 'Execuções hoje',
   'Spend this month': 'Gasto no mês',

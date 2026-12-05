@@ -63,3 +63,52 @@ describe('runDoctor', () => {
     expect(find(checks, 'office-mcp')?.state).toBe('error');
   });
 });
+
+describe('always-on checks', () => {
+  it('heartbeat and backups are off when unset', async () => {
+    const checks = await runDoctor(cfgOf({}), { env: {} });
+    expect(find(checks, 'heartbeat')?.state).toBe('off');
+    expect(find(checks, 'backup')?.state).toBe('off');
+  });
+
+  it('validates the heartbeat URL without printing it', async () => {
+    const good = await runDoctor(cfgOf({ TLDECK_HEARTBEAT_URL: 'https://push.example.com/secret-abc' }), { env: {} });
+    expect(find(good, 'heartbeat')?.state).toBe('ok');
+    const bad = await runDoctor(cfgOf({ TLDECK_HEARTBEAT_URL: 'http://push.example.com/secret-abc' }), { env: {} });
+    expect(find(bad, 'heartbeat')?.state).toBe('error');
+    expect(JSON.stringify([good, bad])).not.toContain('secret-abc');
+  });
+
+  it('checks that the backup folder is writable', async () => {
+    const d = tmp();
+    const ok = await runDoctor(cfgOf({ TLDECK_BACKUP_DIR: path.join(d, 'bk') }), { env: {} });
+    expect(find(ok, 'backup')?.state).toBe('ok');
+    const file = path.join(d, 'file.txt');
+    fs.writeFileSync(file, 'x');
+    const bad = await runDoctor(cfgOf({ TLDECK_BACKUP_DIR: path.join(file, 'bk') }), { env: {} });
+    expect(find(bad, 'backup')?.state).toBe('error');
+  });
+
+  it('warns about backups on a non-SQLite store', async () => {
+    const cfg = cfgOf({ TLDECK_BACKUP_DIR: tmp(), STORAGE: 'mongo', MONGO_URI: 'mongodb://example.invalid/db' });
+    expect(find(await runDoctor(cfg, { env: {} }), 'backup')?.state).toBe('warn');
+  });
+
+  it('office headless auth: warns without a terminal, token or credentials; ok with either', async () => {
+    const cfg = cfgOf({ OFFICE_ENABLED: '1' });
+    const home = tmp();
+    expect(find(await runDoctor(cfg, { env: {}, tty: false, home }), 'office-auth')?.state).toBe('warn');
+    expect(find(await runDoctor(cfg, { env: {}, tty: true, home }), 'office-auth')).toBeUndefined();
+    const withToken = await runDoctor(cfg, { env: { CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat-fictional-1234' }, tty: false, home });
+    expect(find(withToken, 'office-auth')?.state).toBe('ok');
+    expect(JSON.stringify(withToken)).not.toContain('fictional-1234');
+    fs.mkdirSync(path.join(home, '.claude'));
+    fs.writeFileSync(path.join(home, '.claude', '.credentials.json'), '{}');
+    expect(find(await runDoctor(cfg, { env: {}, tty: false, home }), 'office-auth')?.state).toBe('ok');
+  });
+
+  it('no headless auth check when the office is off or uses the API engine', async () => {
+    expect(find(await runDoctor(cfgOf({}), { env: {}, tty: false, home: tmp() }), 'office-auth')).toBeUndefined();
+    expect(find(await runDoctor(cfgOf({ OFFICE_ENABLED: '1', OFFICE_ENGINE: 'api' }), { env: {}, tty: false, home: tmp() }), 'office-auth')).toBeUndefined();
+  });
+});

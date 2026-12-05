@@ -27,13 +27,14 @@ export interface AgentCard {
 }
 
 export type LedgerStatus = 'queued' | 'running' | 'answered' | 'andon' | 'failed' | 'refused';
+export type LedgerTriggerKind = 'chat' | 'followup' | 'schedule' | 'event';
 export type LedgerRefusal = 'budget' | 'injection' | 'paused' | 'ambiguous';
 
 export interface LedgerEntry {
   _id: string;
   agentId: string;
   level: AgentLevel;
-  origin: { provider: 'discord'; channelId: string; messageId: string; threadId?: string | undefined; url: string };
+  origin: { provider: 'discord' | 'schedule' | 'event' | 'webhook'; channelId: string; messageId: string; threadId?: string | undefined; url: string };
   authorId: string;
   titleMasked: string;
   requestMasked: string;
@@ -51,6 +52,20 @@ export interface LedgerEntry {
   andonReason?: string | undefined;
   error?: string | undefined;
   maskedCount: number;
+  /** Failed or interrupted tries so far (graceful stops and usage limits do not count). */
+  attempts: number;
+  /** Lower runs first: 0 owner request, 1 follow-up, 2 event, 3 schedule. */
+  priority: number;
+  /** Retry backoff or usage-limit wait: the entry is not picked before this moment. */
+  notBefore?: Date | undefined;
+  /** While running, renewed every 30 s; an expired lease means the process died. */
+  leaseUntil?: Date | undefined;
+  /** Masked messages the request quoted (replies). */
+  quoted?: Array<{ author?: string | undefined; text: string }> | undefined;
+  parentId?: string | undefined;
+  sessionId?: string | undefined;
+  resumeSessionId?: string | undefined;
+  trigger?: { kind: LedgerTriggerKind; ref?: string | undefined } | undefined;
   createdAt: Date;
   startedAt?: Date | undefined;
   endedAt?: Date | undefined;
@@ -69,7 +84,7 @@ export interface AuditEvent {
 
 export interface NeedsItem {
   _id: string;
-  kind: 'andon' | 'budget' | 'proposal';
+  kind: 'andon' | 'budget' | 'proposal' | 'limit';
   agentId: string;
   ledgerId: string;
   title: string;

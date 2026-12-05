@@ -8,7 +8,7 @@ import { t } from '@/lib/i18n';
 export type OfficeLevel = 'intern' | 'junior' | 'senior';
 export type OfficeState = 'on' | 'off' | 'error';
 export type LedgerStatus = 'queued' | 'running' | 'answered' | 'andon' | 'failed' | 'refused';
-export type NeedKind = 'andon' | 'budget' | 'proposal';
+export type NeedKind = 'andon' | 'budget' | 'proposal' | 'limit';
 
 export interface AgentView {
   id: string; name: string; role: string; level: OfficeLevel; paused: boolean; channels: string[];

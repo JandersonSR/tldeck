@@ -22,6 +22,13 @@ function fake(responses: Array<{ status?: number; json?: unknown }> = []) {
 const HOOK = 'https://discord.com/api/webhooks/123456/abc-DEF_ghi';
 
 describe('OfficeDiscord', () => {
+  it('getMessage exposes whether the bot itself reacted', async () => {
+    const { fetcher } = fake([{ json: { id: '5', channel_id: '1', content: 'x', author: { id: 'u' }, reactions: [{ count: 2, me: true, emoji: { id: null, name: '👀' } }, { count: 1, emoji: { name: '👍' } }] } }, { json: { id: '6', channel_id: '1', author: { id: 'u' } } }]);
+    const d = new OfficeDiscord('tok', new Set(['1']), fetcher);
+    expect((await d.getMessage('1', '5')).reactions).toEqual([{ me: true, emoji: { name: '👀' } }, { me: false, emoji: { name: '👍' } }]);
+    expect((await d.getMessage('1', '6')).reactions).toBeUndefined();
+  });
+
   it('denies writes to channels that are not allowed', async () => {
     const { calls, fetcher } = fake();
     const d = new OfficeDiscord('tok', new Set(['1']), fetcher);

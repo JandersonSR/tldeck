@@ -20,6 +20,8 @@ const Msg = z.object({
   channel_id: z.string(),
   content: z.string().default(''),
   author: z.object({ id: z.string(), username: z.string().optional(), bot: z.boolean().optional() }),
+  // `me` is true when the bot itself added that reaction.
+  reactions: z.array(z.object({ me: z.boolean().default(false), emoji: z.object({ name: z.string().nullish() }) })).optional(),
 });
 export type OfficeMessage = z.infer<typeof Msg>;
 const Channel = z.object({ id: z.string() });

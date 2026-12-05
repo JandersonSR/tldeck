@@ -1,13 +1,16 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import Fastify from 'fastify';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RunHandle, RunResult, RunSpec } from '../agents/claude-runner.js';
 import { parseConfig } from '../config.js';
 import type { Alert } from '../notify/alert-hub.js';
 import type { ChatMessage } from '../sources/chat.js';
 import { DeckStore } from '../store/store.js';
-import { NeedsRepo } from './repos.js';
+import { officeRoutes } from '../routes/office.js';
+import { LedgerRepo, NeedsRepo, StateRepo } from './repos.js';
+import type { LedgerEntry } from './types.js';
 import { OfficeService, type OfficeWriter } from './service.js';
 
 const T0 = Date.parse('2026-11-16T12:00:00Z');
@@ -40,15 +43,33 @@ afterEach(() => { for (const d of tmps) fs.rmSync(d, { recursive: true, force: t
 
 const memStore = () => new DeckStore({ uri: undefined, dbName: undefined, legacyPr: undefined, storage: 'sqlite', sqliteFile: ':memory:' });
 
-async function setup(opts: { runsDay?: number; result?: () => Partial<RunResult>; digestTimes?: string } = {}) {
+interface SetupOpts {
+  runsDay?: number; digestTimes?: string; env?: Record<string, string>;
+  /** Result of the n-th run (0-based). */
+  result?: (n: number) => Partial<RunResult>;
+  /** Replaces the fake run entirely (pending runs, cancellation). */
+  runner?: (spec: RunSpec) => RunHandle;
+  /** Runs against the store before the service starts (e.g. leftovers of a previous process). */
+  seed?: (ledger: LedgerRepo) => Promise<void>;
+  getMessage?: OfficeWriter['getMessage'];
+}
+
+const baseEntry = (over: Partial<LedgerEntry> = {}): Omit<LedgerEntry, '_id'> => ({
+  agentId: 'nina', level: 'intern', origin: { provider: 'discord', channelId: 'C1', messageId: 'seed-1', url: 'u' }, authorId: OWNER,
+  titleMasked: 'seeded', requestMasked: 'seeded question', status: 'queued', model: 'sonnet', tools: [], denied: [], costUsd: 0, durationMs: 0,
+  turns: 0, outputHash: '', replyIds: [], feedback: null, maskedCount: 0, attempts: 0, priority: 0, createdAt: new Date(T0), ...over,
+});
+
+async function setup(opts: SetupOpts = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ld-office-'));
   tmps.push(dir);
   fs.writeFileSync(path.join(dir, 'nina.md'), CARD(opts.runsDay ?? 10));
   const store = memStore();
   await store.connect();
+  await opts.seed?.(new LedgerRepo(store));
   const cfg = parseConfig({
     STORAGE: 'sqlite', DISCORD_BOT_TOKEN: 'tok', OFFICE_ENABLED: '1', OFFICE_OWNER_CHAT_USER_ID: OWNER, OFFICE_CHANNELS: 'support=C1',
-    OFFICE_AGENTS_DIR: dir, TEAM_TZ_OFFSET_MIN: '0', OFFICE_DIGEST_TIMES: opts.digestTimes ?? '23:59',
+    OFFICE_AGENTS_DIR: dir, TEAM_TZ_OFFSET_MIN: '0', OFFICE_DIGEST_TIMES: opts.digestTimes ?? '23:59', ...opts.env,
   });
   const clock = { t: T0 };
   const inbox: ChatMessage[] = [];
@@ -58,7 +79,7 @@ async function setup(opts: { runsDay?: number; result?: () => Partial<RunResult>
   let reactions: Record<string, string[]> = {};
   const writer: OfficeWriter = {
     me: async () => ({ id: 'bot-1', username: 'deck' }),
-    getMessage: async () => { throw new Error('not used'); },
+    getMessage: opts.getMessage ?? (async () => { throw new Error('not used'); }),
     react: async (...args) => { calls.push({ fn: 'react', args }); },
     startThread: async (...args) => { calls.push({ fn: 'startThread', args }); return 'T1'; },
     send: async (...args) => { calls.push({ fn: 'send', args }); return { id: `r${calls.length}` }; },
@@ -69,9 +90,11 @@ async function setup(opts: { runsDay?: number; result?: () => Partial<RunResult>
     reader: { messagesSince: async (_c, since) => inbox.filter(m => Date.parse(m.at) >= since) },
     writer,
     now: () => clock.t,
+    poll: false,
     run: (spec): RunHandle => {
       specs.push(spec);
-      const r = opts.result?.() ?? {};
+      if (opts.runner) return opts.runner(spec);
+      const r = opts.result?.(specs.length - 1) ?? {};
       return {
         cancel: noop,
         promise: Promise.resolve({
@@ -81,8 +104,7 @@ async function setup(opts: { runsDay?: number; result?: () => Partial<RunResult>
       };
     },
   });
-  await svc.start();
-  svc.stop(); // no timer: ticks are driven by the test
+  await svc.start(); // poll:false, so there is no timer: ticks are driven by the test
   let n = 100;
   const say = (text: string, authorId = OWNER, channelId = 'C1'): ChatMessage => {
     const id = String(++n);
@@ -211,5 +233,243 @@ describe('OfficeService', () => {
     const svc = new OfficeService(parseConfig({ STORAGE: 'sqlite' }), memStore(), s => ({ text: s }), { warn: noop, error: noop }, { send: async () => true });
     await svc.start();
     expect(await svc.agents()).toEqual({ enabled: false, state: 'off', reason: 'OFFICE_ENABLED is off', agents: [], errors: [] });
+  });
+});
+
+const T0_SEC = Math.floor(T0 / 1000);
+const cancellable = (): { handle: RunHandle; started: Promise<void> } => {
+  let resolve!: (r: RunResult) => void;
+  const promise = new Promise<RunResult>(r => { resolve = r; });
+  let started!: () => void;
+  const startedP = new Promise<void>(r => { started = r; });
+  started();
+  return {
+    started: startedP,
+    handle: { promise, cancel: () => resolve({ ok: false, timedOut: false, cancelled: true, resultText: '', error: 'cancelado' }) },
+  };
+};
+
+describe('OfficeService durable queue', () => {
+  it('recovers entries left running: back to queued with one more attempt, then they run', async () => {
+    const t = await setup({ seed: async l => { await l.create(baseEntry({ status: 'running', attempts: 1, startedAt: new Date(T0 - 1000), leaseUntil: new Date(T0 + 1) })); } });
+    const [e] = await t.svc.ledger(10);
+    expect(e).toMatchObject({ status: 'queued', attempts: 2 });
+    expect(e!.startedAt).toBeUndefined();
+    expect(e!.leaseUntil).toBeUndefined();
+    await t.run();
+    expect(t.specs).toHaveLength(1);
+    expect((await t.svc.ledger(1))[0]!.status).toBe('answered');
+  });
+
+  it('fails entries interrupted more than OFFICE_MAX_ATTEMPTS times', async () => {
+    const t = await setup({ env: { OFFICE_MAX_ATTEMPTS: '2' }, seed: async l => {
+      await l.create(baseEntry({ status: 'running', attempts: 2, origin: { provider: 'discord', channelId: 'C1', messageId: 'a', url: 'u' } }));
+      await l.create(baseEntry({ status: 'running', attempts: 0, origin: { provider: 'discord', channelId: 'C1', messageId: 'b', url: 'u' } }));
+    } });
+    const items = await t.svc.ledger(10);
+    expect(items.find(i => i.origin.messageId === 'a')).toMatchObject({ status: 'failed', error: 'interrupted too many times', attempts: 3 });
+    expect(items.find(i => i.origin.messageId === 'b')).toMatchObject({ status: 'queued', attempts: 1 });
+  });
+
+  it('queues the chat message with priority 0, the chat trigger and the masked quote', async () => {
+    const t = await setup({ getMessage: async () => ({ id: 'q1', channel_id: 'C1', content: 'earlier text', author: { id: 'u2', username: 'alex' } }) });
+    const m = t.say('what about this?');
+    m.replyTo = 'q1';
+    await t.run();
+    const [e] = await t.svc.ledger(1);
+    expect(e).toMatchObject({ attempts: 0, priority: 0, trigger: { kind: 'chat' }, quoted: [{ author: 'alex', text: 'earlier text' }] });
+    expect(t.specs[0]!.prompt).toContain('earlier text');
+  });
+
+  it('renews the lease every 30 seconds while a run is in progress and clears it afterwards', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const pending = cancellable();
+      const t = await setup({ runner: () => pending.handle });
+      t.say('slow one');
+      await t.svc.tick();
+      await vi.waitFor(async () => expect((await t.svc.ledger(1))[0]?.status).toBe('running'));
+      const first = (await t.svc.ledger(1))[0]!.leaseUntil!;
+      expect(new Date(first).getTime()).toBe(T0 + 120_000);
+      t.clock.t += 30_000;
+      await vi.advanceTimersByTimeAsync(30_000);
+      await vi.waitFor(async () => expect(new Date((await t.svc.ledger(1))[0]!.leaseUntil!).getTime()).toBe(T0 + 150_000));
+      await t.svc.stop();
+      expect((await t.svc.ledger(1))[0]!.leaseUntil).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('retries a transient failure with backoff (1, 5 minutes) and fails after the attempts limit', async () => {
+    const t = await setup({ result: () => ({ ok: false, resultText: '', error: 'could not start claude: spawn ENOENT' }) });
+    t.say('question');
+    await t.run();
+    let [e] = await t.svc.ledger(1);
+    expect(e).toMatchObject({ status: 'queued', attempts: 1 });
+    expect(new Date(e!.notBefore!).getTime()).toBe(T0 + 60_000);
+    expect(t.specs).toHaveLength(1);
+
+    t.clock.t += 30_000; // still inside the backoff
+    await t.run();
+    expect(t.specs).toHaveLength(1);
+
+    t.clock.t += 31_000;
+    await t.run();
+    [e] = await t.svc.ledger(1);
+    expect(t.specs).toHaveLength(2);
+    expect(e).toMatchObject({ status: 'queued', attempts: 2 });
+    expect(new Date(e!.notBefore!).getTime()).toBe(T0 + 61_000 + 5 * 60_000);
+
+    t.clock.t += 5 * 60_000 + 1000;
+    await t.run();
+    [e] = await t.svc.ledger(1);
+    expect(t.specs).toHaveLength(3);
+    expect(e).toMatchObject({ status: 'failed' });
+    expect(t.emojis()).toEqual(['👀', '🛑']);
+  });
+
+  it('does not retry permanent failures and retries a timeout only once', async () => {
+    const perm = await setup({ result: () => ({ ok: false, resultText: '', error: 'invalid schema' }) });
+    perm.say('question');
+    await perm.run();
+    expect((await perm.svc.ledger(1))[0]).toMatchObject({ status: 'failed', attempts: 0 });
+
+    const slow = await setup({ result: () => ({ ok: false, timedOut: true, resultText: '', error: 'time limit reached' }) });
+    slow.say('question');
+    await slow.run();
+    expect((await slow.svc.ledger(1))[0]).toMatchObject({ status: 'queued', attempts: 1 });
+    slow.clock.t += 61_000;
+    await slow.run();
+    expect((await slow.svc.ledger(1))[0]).toMatchObject({ status: 'failed' });
+    expect(slow.specs).toHaveLength(2);
+  });
+
+  it('a usage limit pauses the whole queue until the reset time, with a single limit item', async () => {
+    const resetAt = T0_SEC + 3600;
+    const t = await setup({ result: n => (n < 2 ? { ok: false, resultText: `Claude AI usage limit reached|${resetAt}`, error: `Claude AI usage limit reached|${resetAt}` } : {}) });
+    t.say('first');
+    await t.run();
+    let [e] = await t.svc.ledger(1);
+    expect(e).toMatchObject({ status: 'queued', attempts: 0 });
+    expect(new Date(e!.notBefore!).getTime()).toBe(resetAt * 1000);
+    expect(await new StateRepo(t.store).get('office:resumeAt')).toEqual({ at: resetAt * 1000 });
+    expect(await t.svc.needs('open')).toMatchObject([{ kind: 'limit', agentId: 'nina' }]);
+
+    t.clock.t += 5000;
+    t.say('second'); // ingested and queued, but nothing runs inside the window
+    await t.run();
+    expect(t.specs).toHaveLength(1);
+    expect((await t.svc.ledger(10)).filter(i => i.status === 'queued')).toHaveLength(2);
+    expect(await t.svc.needs('open')).toHaveLength(1);
+
+    t.clock.t = resetAt * 1000 + 1000; // window over: the next run hits the limit again, a new window, a new item
+    await t.run();
+    expect(t.specs.length).toBeGreaterThan(1);
+    expect((await t.svc.needs('open')).filter(i => i.kind === 'limit')).toHaveLength(2);
+  });
+
+  it('a usage limit without a reset time waits 30 minutes and does not use an attempt', async () => {
+    const t = await setup({ result: () => ({ ok: false, resultText: '', error: 'API Error: 429 rate limit' }) });
+    t.say('question');
+    await t.run();
+    const [e] = await t.svc.ledger(1);
+    expect(e).toMatchObject({ status: 'queued', attempts: 0 });
+    expect(new Date(e!.notBefore!).getTime()).toBe(T0 + 30 * 60_000);
+  });
+
+  it('pause-all through the API stops runs but keeps queueing; resume runs them', async () => {
+    const t = await setup();
+    const app = Fastify();
+    await app.register(officeRoutes, { office: t.svc });
+    const res = await app.inject({ method: 'POST', url: '/api/office/pause-all', payload: { paused: true } });
+    expect(res.json()).toEqual({ ok: true, paused: true });
+    expect((await app.inject({ method: 'POST', url: '/api/office/pause-all', payload: { paused: 'yes' } })).statusCode).toBeGreaterThanOrEqual(400); // zod rejects non-booleans
+    t.say('while paused');
+    await t.run();
+    expect(t.specs).toHaveLength(0);
+    expect((await t.svc.ledger(1))[0]!.status).toBe('queued');
+    expect(await t.svc.queueInfo()).toMatchObject({ pausedAll: true, queued: 1, running: 0 });
+    await app.inject({ method: 'POST', url: '/api/office/pause-all', payload: { paused: false } });
+    await t.run();
+    expect(t.specs).toHaveLength(1);
+    expect((await t.svc.ledger(1))[0]!.status).toBe('answered');
+    await app.close();
+  });
+
+  it('!office pause, status and resume from the owner; others are ignored', async () => {
+    const t = await setup();
+    const sent = () => t.calls.filter(c => c.fn === 'send').map(c => c.args[1] as string);
+    t.say('!office pause', 'someone-else');
+    await t.run();
+    expect(t.calls).toEqual([]);
+    expect(await t.svc.queueInfo()).toMatchObject({ pausedAll: false });
+
+    t.say('!office pause');
+    await t.run();
+    expect(await t.svc.queueInfo()).toMatchObject({ pausedAll: true });
+    expect(sent()).toEqual(['Office paused: paused, 0 queued, 0 running.']);
+
+    t.clock.t += 1000;
+    t.say('a question');
+    t.say('!office status');
+    await t.run();
+    expect(t.specs).toHaveLength(0);
+    expect(sent().at(-1)).toBe('Office status: paused, 1 queued, 0 running.');
+
+    t.clock.t += 1000;
+    t.say('!office resume');
+    await t.run();
+    expect(sent().find(x => x.startsWith('Office resumed'))).toBe('Office resumed: running, 1 queued, 0 running.');
+    expect(t.specs).toHaveLength(1);
+    expect(t.specs[0]!.prompt).not.toContain('!office');
+    expect(await t.svc.ledger(10)).toHaveLength(1); // commands never become ledger entries
+  });
+
+  it('OFFICE_MAX_RUNS_DAY caps all agents together', async () => {
+    const t = await setup({ env: { OFFICE_MAX_RUNS_DAY: '1' } });
+    t.say('first');
+    await t.run();
+    t.clock.t += 1000;
+    t.say('second');
+    await t.run();
+    expect(t.specs).toHaveLength(1);
+    const refused = (await t.svc.ledger(10)).find(i => i.status === 'refused');
+    expect(refused).toMatchObject({ refusal: 'budget', andonReason: expect.stringContaining('office daily limit') });
+    expect((await t.svc.needs('open'))[0]).toMatchObject({ kind: 'budget' });
+  });
+
+  it('skips a message the bot already marked with eyes (another deck took it); errors count as not claimed', async () => {
+    const claimed = await setup({ getMessage: async () => ({ id: '1', channel_id: 'C1', content: '', author: { id: OWNER }, reactions: [{ me: true, emoji: { name: '👀' } }] }) });
+    claimed.say('question');
+    await claimed.run();
+    expect(claimed.specs).toHaveLength(0);
+    expect(await claimed.svc.ledger(10)).toHaveLength(0);
+    expect(claimed.emojis()).toEqual([]);
+
+    const others = await setup({ getMessage: async () => ({ id: '1', channel_id: 'C1', content: '', author: { id: OWNER }, reactions: [{ me: false, emoji: { name: '👀' } }, { me: true, emoji: { name: '👍' } }] }) });
+    others.say('question');
+    await others.run();
+    expect(others.specs).toHaveLength(1);
+
+    const broken = await setup(); // the default fake getMessage throws
+    broken.say('question');
+    await broken.run();
+    expect(broken.specs).toHaveLength(1);
+  });
+
+  it('graceful stop cancels the child and puts the entry back in the queue without using an attempt', async () => {
+    const pending = cancellable();
+    const t = await setup({ runner: () => pending.handle });
+    t.say('long job');
+    await t.svc.tick();
+    await vi.waitFor(async () => expect((await t.svc.ledger(1))[0]?.status).toBe('running'));
+    await t.svc.stop();
+    const [e] = await t.svc.ledger(1);
+    expect(e).toMatchObject({ status: 'queued', attempts: 0 });
+    expect(e!.startedAt).toBeUndefined();
+    expect(t.emojis()).toEqual(['👀']); // no stop sign: the work is not lost
+    await t.svc.tick(); // stopped services do not pick work up again
+    expect(t.specs).toHaveLength(1);
   });
 });

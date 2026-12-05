@@ -35,6 +35,8 @@ import { RunsRepo } from './agents/runs-repo.js';
 import { AlertHub } from './notify/alert-hub.js';
 import { createNtfy } from './notify/ntfy.js';
 import { createOsToast } from './notify/os-toast.js';
+import { Heartbeat } from './ops/heartbeat.js';
+import { BackupService } from './ops/backup.js';
 
 export interface AppDeps { config: Config; store?: DeckStore; serveWeb?: boolean; startSync?: boolean }
 
@@ -105,11 +107,13 @@ export async function buildApp({ config, store = new DeckStore(config.mongo), se
   const dispatcher = agents.createDispatcher(hub);
   await app.register(agentRequestsRoutes, { store, mask, requests: agents.requests, runs: agents.runsRepo, views, tasks: agents.tasks, dispatcher });
   await app.register(peopleRoutes, { gh, org: config.github.org });
+  const heartbeat = new Heartbeat(config.demo.on ? undefined : config.ops.heartbeatUrl, config.ops.heartbeatSec, app.log);
+  const backup = new BackupService(config, store, app.log);
   if (startSync) app.addHook('onReady', async () => { await agents.init().catch(() => undefined); });
   if (startSync) {
     // onListen, not onReady: a second deck that fails to bind the port must not run jobs (or dispatch) in the background.
-    app.addHook('onListen', async () => { sync.start(); infra.start(); notifier.start(); if (!config.demo.on) { dispatcher.start(); void office.start(); } });
-    app.addHook('onClose', async () => { sync.stop(); infra.stop(); notifier.stop(); dispatcher.stop(); office.stop(); });
+    app.addHook('onListen', async () => { sync.start(); infra.start(); notifier.start(); if (!config.demo.on) { dispatcher.start(); void office.start(); heartbeat.start(); backup.start(); } });
+    app.addHook('onClose', async () => { sync.stop(); infra.stop(); notifier.stop(); dispatcher.stop(); heartbeat.stop(); backup.stop(); await office.stop(); });
   }
 
   const webDist = path.join(REPO_ROOT, 'apps', 'web', 'dist');

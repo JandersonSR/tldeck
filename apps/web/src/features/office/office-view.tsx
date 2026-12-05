@@ -19,7 +19,7 @@ const STATUS: Record<LedgerStatus, { label: string; tone: Tone }> = {
   queued: { label: k('queued'), tone: 'neutral' }, running: { label: k('running'), tone: 'info' }, answered: { label: k('answered'), tone: 'success' },
   andon: { label: k('andon'), tone: 'danger' }, failed: { label: k('failed'), tone: 'danger' }, refused: { label: k('refused'), tone: 'warning' },
 };
-const KIND: Record<NeedItem['kind'], string> = { andon: k('Andon'), budget: k('Budget'), proposal: k('Proposal') };
+const KIND: Record<NeedItem['kind'], string> = { andon: k('Andon'), budget: k('Budget'), proposal: k('Proposal'), limit: k('Usage limit') };
 const BAR = { danger: 'bg-destructive', warning: 'bg-amber-500', success: 'bg-primary', neutral: 'bg-muted-foreground/40' } as const;
 const isHttp = (u?: string): u is string => !!u && /^https?:\/\//.test(u);
 

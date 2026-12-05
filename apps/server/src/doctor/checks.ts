@@ -1,13 +1,19 @@
 // Doctor: checks the local setup (Node, storage, tokens, office) and reports states, never values.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { REPO_ROOT, type Config } from '../config.js';
 import { loadRoster } from '../office/roster.js';
+import { parseHeartbeatUrl } from '../ops/heartbeat.js';
 
 export type DoctorState = 'ok' | 'warn' | 'off' | 'error';
 export interface DoctorCheck { id: string; label: string; state: DoctorState; detail: string; hint?: string }
-export interface DoctorOptions { online?: boolean; env?: Record<string, string | undefined>; nodeVersion?: string }
+export interface DoctorOptions {
+  online?: boolean; env?: Record<string, string | undefined>; nodeVersion?: string;
+  /** Tests: pretend there is (or is not) a terminal, and where `~/.claude` lives. */
+  tty?: boolean; home?: string;
+}
 
 const parseVer = (v: string): number[] => v.replace(/^[^\d]*/, '').split('.').map(n => parseInt(n, 10) || 0);
 
@@ -95,10 +101,46 @@ async function onlineChecks(cfg: Config): Promise<DoctorCheck[]> {
   return out;
 }
 
-function officeChecks(cfg: Config, env: Record<string, string | undefined>): DoctorCheck[] {
+/** Always-on mode: heartbeat URL and backup folder. Only states and counts, never the values. */
+function opsChecks(cfg: Config): DoctorCheck[] {
+  const { heartbeatUrl, backupDir } = cfg.ops;
+  const out: DoctorCheck[] = [];
+  out.push(!heartbeatUrl
+    ? { id: 'heartbeat', label: 'Heartbeat', state: 'off', detail: 'TLDECK_HEARTBEAT_URL not set' }
+    : parseHeartbeatUrl(heartbeatUrl)
+      ? { id: 'heartbeat', label: 'Heartbeat', state: 'ok', detail: `https URL set, every ${cfg.ops.heartbeatSec}s` }
+      : { id: 'heartbeat', label: 'Heartbeat', state: 'error', detail: 'not a valid https URL', hint: 'check TLDECK_HEARTBEAT_URL' });
+  if (!backupDir) {
+    out.push({ id: 'backup', label: 'Backups', state: 'off', detail: 'TLDECK_BACKUP_DIR not set' });
+  } else if (cfg.mongo.storage !== 'sqlite' || !cfg.mongo.sqliteFile || cfg.mongo.sqliteFile === ':memory:') {
+    out.push({ id: 'backup', label: 'Backups', state: 'warn', detail: 'backups need SQLite file storage', hint: 'use STORAGE=sqlite or back up MongoDB with its own tools' });
+  } else if (/['"]/.test(backupDir) || !writableDir(backupDir)) {
+    out.push({ id: 'backup', label: 'Backups', state: 'error', detail: 'folder not writable (or its path has quotes)', hint: 'check TLDECK_BACKUP_DIR' });
+  } else {
+    out.push({ id: 'backup', label: 'Backups', state: 'ok', detail: `folder writable, every ${cfg.ops.backupHours}h, keeps ${cfg.ops.backupKeep}` });
+  }
+  return out;
+}
+
+/** The office child process needs a login: without a terminal it can only use a long-lived token or saved credentials. */
+function headlessAuthCheck(cfg: Config, env: Record<string, string | undefined>, opts: DoctorOptions): DoctorCheck | undefined {
+  if (cfg.office.engine !== 'session') return undefined;
+  const tty = opts.tty ?? !!process.stdout.isTTY;
+  if (tty) return undefined;
+  const hasToken = !!env.CLAUDE_CODE_OAUTH_TOKEN;
+  const credentials = path.join(opts.home ?? os.homedir(), '.claude', '.credentials.json');
+  if (hasToken || fs.existsSync(credentials)) {
+    return { id: 'office-auth', label: 'Office headless auth', state: 'ok', detail: hasToken ? 'CLAUDE_CODE_OAUTH_TOKEN is set' : 'saved Claude Code credentials found' };
+  }
+  return { id: 'office-auth', label: 'Office headless auth', state: 'warn', detail: 'no terminal, no CLAUDE_CODE_OAUTH_TOKEN and no saved credentials', hint: 'run `claude setup-token` on a machine with a browser and set CLAUDE_CODE_OAUTH_TOKEN' };
+}
+
+function officeChecks(cfg: Config, env: Record<string, string | undefined>, opts: DoctorOptions = {}): DoctorCheck[] {
   const o = cfg.office;
   if (!o.enabled) return [{ id: 'office', label: 'Office', state: 'off', detail: 'disabled', hint: 'set OFFICE_ENABLED=1 to turn it on' }];
   const out: DoctorCheck[] = [];
+  const auth = headlessAuthCheck(cfg, env, opts);
+  if (auth) out.push(auth);
   out.push(o.ownerId
     ? { id: 'office-owner', label: 'Office owner', state: 'ok', detail: 'owner chat user id set' }
     : { id: 'office-owner', label: 'Office owner', state: 'error', detail: 'no owner', hint: 'set OFFICE_OWNER_CHAT_USER_ID (or DISCORD_MY_USER_ID)' });
@@ -194,7 +236,8 @@ export async function runDoctor(cfg: Config, opts: DoctorOptions = {}): Promise<
   out.push(tokenCheck('panel', 'PANEL_READ_TOKEN', !!cfg.panel.readToken));
 
   if (opts.online) out.push(...await onlineChecks(cfg));
-  out.push(...officeChecks(cfg, env));
+  out.push(...opsChecks(cfg));
+  out.push(...officeChecks(cfg, env, opts));
   return out;
 }
 
