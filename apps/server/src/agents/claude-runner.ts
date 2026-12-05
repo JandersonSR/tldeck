@@ -30,11 +30,15 @@ export interface RunSpec {
   envAllowlist?: string[] | undefined;
   /** Office with the API engine: keeps ANTHROPIC_API_KEY (default removes it). */
   keepApiKey?: boolean | undefined;
+  /** Continues a previous session (--resume); needs that session to have been persisted. */
+  resumeSessionId?: string | undefined;
 }
 
 const BASE_ENV = [
   'PATH', 'Path', 'PATHEXT', 'SystemRoot', 'ComSpec', 'HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH',
   'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP', 'TMPDIR', 'LANG', 'XDG_CONFIG_HOME', 'CLAUDE_CONFIG_DIR',
+  // Headless machines: the owner's long-lived token (claude setup-token); never an API key.
+  'CLAUDE_CODE_OAUTH_TOKEN',
 ];
 
 /** Environment of the child process (pure). Without an allowlist: the deck's environment minus ANTHROPIC_API_KEY. */
@@ -87,7 +91,8 @@ export function buildArgs(spec: RunSpec): string[] {
   if (spec.agents && Object.keys(spec.agents).length) args.push('--agents', JSON.stringify(spec.agents));
   if (spec.jsonSchema) args.push('--json-schema', JSON.stringify(spec.jsonSchema));
   for (const d of spec.addDirs ?? []) args.push('--add-dir', d);
-  if (!spec.persistSession) args.push('--no-session-persistence');
+  if (spec.resumeSessionId) args.push('--resume', spec.resumeSessionId);
+  if (!spec.persistSession && !spec.resumeSessionId) args.push('--no-session-persistence');
   return args;
 }
 

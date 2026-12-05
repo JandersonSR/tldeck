@@ -8,10 +8,10 @@ What comes next, roughly in order. Open an issue to discuss any item or suggest 
 - **`TLDECK_*` environment variables**, with the `AGENT_BOARD_*` names still accepted.
 
 ## Later
-- **Inbound events:** an optional listener (separate port, signed requests) for Slack, email and webhooks from Datadog, Grafana or your own servers.
+- **More inbound events:** the signed webhook listener is in place (see `docs/agent-office`); still to come are Slack, email, and Datadog or Grafana alerts sent as events.
 - **SLOs and error budgets** from a metrics source (Prometheus, Grafana or Datadog), linked to incidents.
 - **Dependency health** across repositories (vulnerabilities and outdated packages).
-- **Prebuilt package** (`npx tldeck`) and a Docker image.
+- **Prebuilt package** (`npx tldeck`).
 - **Team mode:** a read-only shared view of team flow and DORA, without anyone's personal queue.
 
 ## Not planned
@@ -24,6 +24,6 @@ What comes next, roughly in order. Open an issue to discuss any item or suggest 
 
 **Próximo (v0.5):** relatório semanal gerado pelo painel; formato da daily configurável; variáveis `TLDECK_*` aceitando as antigas.
 
-**Depois:** eventos de entrada (Slack, e-mail e webhooks do Datadog, Grafana ou dos seus servidores, em porta separada e com assinatura); SLOs e orçamento de erro a partir de Prometheus, Grafana ou Datadog; saúde das dependências; pacote pronto (`npx tldeck`) e imagem Docker; modo time (visão compartilhada só leitura).
+**Depois:** mais eventos de entrada (o listener de webhooks com assinatura já existe; faltam Slack, e-mail e alertas do Datadog ou Grafana); SLOs e orçamento de erro a partir de Prometheus, Grafana ou Datadog; saúde das dependências; pacote pronto (`npx tldeck`); modo time (visão compartilhada só leitura).
 
 **Fora dos planos:** serviço hospedado e ranking de pessoas.

@@ -24,6 +24,7 @@
     "demo:sessions": "node demo.js",
     "test:e2e": "playwright test",
     "doctor": "npm run doctor -w apps/server",
+    "backup": "npm run backup -w apps/server",
     "migrate:mongo-to-sqlite": "npm run migrate:mongo-to-sqlite -w apps/server --"
   },
   "engines": {

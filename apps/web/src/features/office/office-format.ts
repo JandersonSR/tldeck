@@ -17,3 +17,14 @@ export function budgetTone(pct: number | null): 'danger' | 'warning' | 'success'
   if (pct === null) return 'neutral';
   return pct >= 100 ? 'danger' : pct >= 80 ? 'warning' : 'success';
 }
+
+/** "HH:MM" in the browser's local time (the "limit until" badge). */
+export function clockLabel(ms: number): string {
+  const d = new Date(ms);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+/** The usage-limit badge only shows while the window is still ahead. */
+export function limitUntil(resumeAt: number | undefined, now: number): string | null {
+  return resumeAt !== undefined && resumeAt > now ? clockLabel(resumeAt) : null;
+}

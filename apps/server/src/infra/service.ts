@@ -3,6 +3,7 @@
 import type { FastifyBaseLogger } from 'fastify';
 import type { Config } from '../config.js';
 import type { DeckStore } from '../store/store.js';
+import type { OfficeEvents } from '../office/events.js';
 import { azureProvider } from './azure.js';
 import { demoInfraProvider } from './demo.js';
 import { digitalOceanProvider } from './digitalocean.js';
@@ -49,6 +50,7 @@ export class InfraService {
     private readonly mask: Mask,
     private readonly log: Pick<FastifyBaseLogger, 'warn' | 'error'>,
     readonly providers: InfraProvider[] = providersFrom(cfg),
+    private readonly officeEvents?: OfficeEvents,
   ) {
     this.providerState = providers.map(p => ({ id: p.id, label: p.label, ok: null }));
   }
@@ -135,7 +137,23 @@ export class InfraService {
       }
       if (e.kind === 'alert_resolved') await this.mitigateIncident(e, now);
       await this.events.updateOne({ key: e.key }, { $setOnInsert: doc }, { upsert: true });
+      this.announce(e, doc.incidentId as string | undefined);
     }
+  }
+
+  /** Office events: successful deploys and fired alerts (ids are the stored event keys, so a restart never repeats them). */
+  private announce(e: InfraEvent, incidentId: string | undefined): void {
+    if (!this.officeEvents) return;
+    const at = Date.parse(e.at) || Date.now();
+    if (e.kind === 'deploy' && e.deploy?.status === 'succeeded') {
+      this.officeEvents.emit('deploy_done', { id: e.key, at, provider: e.provider, resource: this.mask(e.resourceName ?? '').text, version: e.deploy.version, title: this.mask(e.title).text });
+    } else if (e.kind === 'alert_fired') {
+      this.officeEvents.emit('infra_alert', { id: e.key, at, provider: e.provider, severity: e.severity, resource: this.mask(e.resourceName ?? '').text, title: this.mask(e.title).text, ...(incidentId ? { incidentId } : {}) });
+    }
+  }
+
+  private announceIncident(id: string, title: string, severity: string, source: string, at: number): void {
+    this.officeEvents?.emit('incident_opened', { id, at, title: this.mask(title).text, severity, source });
   }
 
   /** Rule: a critical production alert opens a SEV2 incident (at most 5 per hour). */
@@ -155,6 +173,7 @@ export class InfraService {
       postmortem: { status: 'pending' }, source: 'infra', alertFingerprint: e.fingerprint, createdAt: new Date(now), updatedAt: new Date(now),
     });
     this.autoCreated.push(now);
+    this.announceIncident(String(r.insertedId), e.title, 'sev2', 'infra', now);
     return String(r.insertedId);
   }
 
@@ -227,6 +246,7 @@ export class InfraService {
     const id = String(r.insertedId);
     await this.events.updateMany({ kind: 'alert_fired', fingerprint: fingerprint }, { $set: { incidentId: id } });
     f.incidentId = id;
+    this.announceIncident(id, f.title, f.severity === 'critical' ? 'sev2' : 'sev3', 'infra', Date.now());
     return id;
   }
 }

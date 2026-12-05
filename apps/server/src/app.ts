@@ -21,6 +21,8 @@ import { infraRoutes } from './routes/infra.js';
 import { InfraService } from './infra/service.js';
 import { officeRoutes } from './routes/office.js';
 import { OfficeService } from './office/service.js';
+import { OfficeEvents } from './office/events.js';
+import { WebhookListener } from './office/webhooks.js';
 import { ClaudeAgents, DemoClaudeAgents } from './sources/claude-agents.js';
 import { peopleRoutes } from './routes/people.js';
 import { GitHubClient } from './sources/github.js';
@@ -35,6 +37,8 @@ import { RunsRepo } from './agents/runs-repo.js';
 import { AlertHub } from './notify/alert-hub.js';
 import { createNtfy } from './notify/ntfy.js';
 import { createOsToast } from './notify/os-toast.js';
+import { Heartbeat } from './ops/heartbeat.js';
+import { BackupService } from './ops/backup.js';
 
 export interface AppDeps { config: Config; store?: DeckStore; serveWeb?: boolean; startSync?: boolean }
 
@@ -80,19 +84,22 @@ export async function buildApp({ config, store = new DeckStore(config.mongo), se
   await app.register(featMapRoutes, { registry: featMaps });
   await app.register(agentsRoutes, { port: config.port, approvalWait: config.approvalWait });
 
-  const sync = new SyncService(config, store, mask, app.log);
+  const officeEvents = new OfficeEvents();
+  const sync = new SyncService(config, store, mask, app.log, { events: officeEvents });
   await app.register(boardRoutes, { sync, store });
   await app.register(panelRoutes, { store, token: config.panel.readToken });
-  const infra = new InfraService(config, store, mask, app.log);
+  const infra = new InfraService(config, store, mask, app.log, undefined, officeEvents);
   await app.register(infraRoutes, { infra });
-  await app.register(staffRoutes, { config, store, mask, infra });
+  await app.register(staffRoutes, { config, store, mask, infra, events: officeEvents });
   // Demo mode never pops native toasts or pushes to a phone.
   const hub = new AlertHub({
     rules: config.activities.rules, tzOffsetMin: config.team.tzOffsetMin,
     channels: config.demo.on ? {} : { os: createOsToast(config, app.log), ntfy: createNtfy(config.activities.ntfy, app.log, config.port) },
   });
   await app.register(alertsRoutes, { config, hub });
-  const office = new OfficeService(config, store, mask, app.log, hub);
+  const office = new OfficeService(config, store, mask, app.log, hub, { events: officeEvents });
+  const webhooks = config.office.enabled && config.office.webhookPort && !config.demo.on
+    ? new WebhookListener({ port: config.office.webhookPort, secret: config.office.webhookSecret }, officeEvents, app.log) : undefined;
   await app.register(officeRoutes, { office });
   const notifier = new ActivityNotifier(config, store, app.log, hub);
   const views = new RequestViews(new RequestsRepo(store), new RunsRepo(store));
@@ -105,11 +112,13 @@ export async function buildApp({ config, store = new DeckStore(config.mongo), se
   const dispatcher = agents.createDispatcher(hub);
   await app.register(agentRequestsRoutes, { store, mask, requests: agents.requests, runs: agents.runsRepo, views, tasks: agents.tasks, dispatcher });
   await app.register(peopleRoutes, { gh, org: config.github.org });
+  const heartbeat = new Heartbeat(config.demo.on ? undefined : config.ops.heartbeatUrl, config.ops.heartbeatSec, app.log);
+  const backup = new BackupService(config, store, app.log);
   if (startSync) app.addHook('onReady', async () => { await agents.init().catch(() => undefined); });
   if (startSync) {
     // onListen, not onReady: a second deck that fails to bind the port must not run jobs (or dispatch) in the background.
-    app.addHook('onListen', async () => { sync.start(); infra.start(); notifier.start(); if (!config.demo.on) { dispatcher.start(); void office.start(); } });
-    app.addHook('onClose', async () => { sync.stop(); infra.stop(); notifier.stop(); dispatcher.stop(); office.stop(); });
+    app.addHook('onListen', async () => { sync.start(); infra.start(); notifier.start(); if (!config.demo.on) { dispatcher.start(); void office.start(); void webhooks?.start(); heartbeat.start(); backup.start(); } });
+    app.addHook('onClose', async () => { sync.stop(); infra.stop(); notifier.stop(); dispatcher.stop(); heartbeat.stop(); backup.stop(); await webhooks?.stop(); await office.stop(); });
   }
 
   const webDist = path.join(REPO_ROOT, 'apps', 'web', 'dist');

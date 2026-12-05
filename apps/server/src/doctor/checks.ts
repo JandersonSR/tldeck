@@ -1,13 +1,20 @@
 // Doctor: checks the local setup (Node, storage, tokens, office) and reports states, never values.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { REPO_ROOT, type Config } from '../config.js';
 import { loadRoster } from '../office/roster.js';
+import type { AgentCard } from '../office/types.js';
+import { parseHeartbeatUrl } from '../ops/heartbeat.js';
 
 export type DoctorState = 'ok' | 'warn' | 'off' | 'error';
 export interface DoctorCheck { id: string; label: string; state: DoctorState; detail: string; hint?: string }
-export interface DoctorOptions { online?: boolean; env?: Record<string, string | undefined>; nodeVersion?: string }
+export interface DoctorOptions {
+  online?: boolean; env?: Record<string, string | undefined>; nodeVersion?: string;
+  /** Tests: pretend there is (or is not) a terminal, and where `~/.claude` lives. */
+  tty?: boolean; home?: string;
+}
 
 const parseVer = (v: string): number[] => v.replace(/^[^\d]*/, '').split('.').map(n => parseInt(n, 10) || 0);
 
@@ -95,10 +102,78 @@ async function onlineChecks(cfg: Config): Promise<DoctorCheck[]> {
   return out;
 }
 
-function officeChecks(cfg: Config, env: Record<string, string | undefined>): DoctorCheck[] {
-  const o = cfg.office;
-  if (!o.enabled) return [{ id: 'office', label: 'Office', state: 'off', detail: 'disabled', hint: 'set OFFICE_ENABLED=1 to turn it on' }];
+/** Always-on mode: heartbeat URL and backup folder. Only states and counts, never the values. */
+function opsChecks(cfg: Config): DoctorCheck[] {
+  const { heartbeatUrl, backupDir } = cfg.ops;
   const out: DoctorCheck[] = [];
+  out.push(!heartbeatUrl
+    ? { id: 'heartbeat', label: 'Heartbeat', state: 'off', detail: 'TLDECK_HEARTBEAT_URL not set' }
+    : parseHeartbeatUrl(heartbeatUrl)
+      ? { id: 'heartbeat', label: 'Heartbeat', state: 'ok', detail: `https URL set, every ${cfg.ops.heartbeatSec}s` }
+      : { id: 'heartbeat', label: 'Heartbeat', state: 'error', detail: 'not a valid https URL', hint: 'check TLDECK_HEARTBEAT_URL' });
+  if (!backupDir) {
+    out.push({ id: 'backup', label: 'Backups', state: 'off', detail: 'TLDECK_BACKUP_DIR not set' });
+  } else if (cfg.mongo.storage !== 'sqlite' || !cfg.mongo.sqliteFile || cfg.mongo.sqliteFile === ':memory:') {
+    out.push({ id: 'backup', label: 'Backups', state: 'warn', detail: 'backups need SQLite file storage', hint: 'use STORAGE=sqlite or back up MongoDB with its own tools' });
+  } else if (/['"]/.test(backupDir) || !writableDir(backupDir)) {
+    out.push({ id: 'backup', label: 'Backups', state: 'error', detail: 'folder not writable (or its path has quotes)', hint: 'check TLDECK_BACKUP_DIR' });
+  } else {
+    out.push({ id: 'backup', label: 'Backups', state: 'ok', detail: `folder writable, every ${cfg.ops.backupHours}h, keeps ${cfg.ops.backupKeep}` });
+  }
+  return out;
+}
+
+/** The office child process needs a login: without a terminal it can only use a long-lived token or saved credentials. */
+function headlessAuthCheck(cfg: Config, env: Record<string, string | undefined>, opts: DoctorOptions): DoctorCheck | undefined {
+  if (cfg.office.engine !== 'session') return undefined;
+  const tty = opts.tty ?? !!process.stdout.isTTY;
+  if (tty) return undefined;
+  const hasToken = !!env.CLAUDE_CODE_OAUTH_TOKEN;
+  const credentials = path.join(opts.home ?? os.homedir(), '.claude', '.credentials.json');
+  if (hasToken || fs.existsSync(credentials)) {
+    return { id: 'office-auth', label: 'Office headless auth', state: 'ok', detail: hasToken ? 'CLAUDE_CODE_OAUTH_TOKEN is set' : 'saved Claude Code credentials found' };
+  }
+  return { id: 'office-auth', label: 'Office headless auth', state: 'warn', detail: 'no terminal, no CLAUDE_CODE_OAUTH_TOKEN and no saved credentials', hint: 'run `claude setup-token` on a machine with a browser and set CLAUDE_CODE_OAUTH_TOKEN' };
+}
+
+/** Schedules, event triggers and the webhook listener: port/secret consistency and where answers would go. Never prints values. */
+function autoStartChecks(cfg: Config, cards: AgentCard[]): DoctorCheck[] {
+  const o = cfg.office;
+  const out: DoctorCheck[] = [];
+  const schedules = cards.reduce((n, c) => n + c.triggers.schedules.length, 0);
+  const events = cards.flatMap(c => c.triggers.events.map(e => e.event));
+  if (schedules || events.length) {
+    out.push({ id: 'office-auto', label: 'Office schedules and events', state: 'ok', detail: `${schedules} schedule(s), ${events.length} event trigger(s)` });
+    const roles = new Set(o.channels.map(c => c.role));
+    const lost = cards.filter(c => (c.triggers.schedules.length || c.triggers.events.length) && !c.triggers.channels.some(r => roles.has(r))).map(c => c.id);
+    if (lost.length) out.push({ id: 'office-auto-channel', label: 'Office schedule channel', state: 'error', detail: `no channel from OFFICE_CHANNELS for: ${lost.join(', ')}`, hint: 'the answer of a scheduled or event run is posted in the first channel of gatilhos.canais' });
+  }
+  const wantsWebhook = events.some(e => e.startsWith('webhook:'));
+  if (o.webhookPort) {
+    if (o.webhookPort === cfg.port) out.push({ id: 'office-webhook', label: 'Office webhook', state: 'error', detail: 'OFFICE_WEBHOOK_PORT is the same as the deck port', hint: 'choose another port' });
+    else if (!o.webhookSecret) out.push({ id: 'office-webhook', label: 'Office webhook', state: 'error', detail: 'OFFICE_WEBHOOK_PORT is set without OFFICE_WEBHOOK_SECRET: every request is refused', hint: 'set OFFICE_WEBHOOK_SECRET (the HMAC key shared with the sender)' });
+    else if (o.webhookSecret.length < 16) out.push({ id: 'office-webhook', label: 'Office webhook', state: 'warn', detail: 'OFFICE_WEBHOOK_SECRET is shorter than 16 characters', hint: 'use a long random secret' });
+    else if (!wantsWebhook) out.push({ id: 'office-webhook', label: 'Office webhook', state: 'warn', detail: 'listening on 127.0.0.1 but no card subscribes to a webhook:<source> event' });
+    else out.push({ id: 'office-webhook', label: 'Office webhook', state: 'ok', detail: 'listening on 127.0.0.1 with a secret' });
+  } else if (o.webhookSecret) {
+    out.push({ id: 'office-webhook', label: 'Office webhook', state: 'warn', detail: 'OFFICE_WEBHOOK_SECRET is set but OFFICE_WEBHOOK_PORT is not: the listener is off', hint: 'set OFFICE_WEBHOOK_PORT or remove the secret' });
+  } else if (wantsWebhook) {
+    out.push({ id: 'office-webhook', label: 'Office webhook', state: 'warn', detail: 'a card subscribes to a webhook:<source> event but OFFICE_WEBHOOK_PORT is not set', hint: 'set OFFICE_WEBHOOK_PORT and OFFICE_WEBHOOK_SECRET' });
+  }
+  return out;
+}
+
+function officeChecks(cfg: Config, env: Record<string, string | undefined>, opts: DoctorOptions = {}): DoctorCheck[] {
+  const o = cfg.office;
+  if (!o.enabled) {
+    const off: DoctorCheck[] = [{ id: 'office', label: 'Office', state: 'off', detail: 'disabled', hint: 'set OFFICE_ENABLED=1 to turn it on' }];
+    if (o.webhookPort || o.webhookSecret) off.push({ id: 'office-webhook', label: 'Office webhook', state: 'warn', detail: 'OFFICE_WEBHOOK_PORT/OFFICE_WEBHOOK_SECRET are set but the office is off', hint: 'set OFFICE_ENABLED=1 or unset them' });
+    if (o.gateway || o.dmApprovals) off.push({ id: 'office-gateway', label: 'Office gateway', state: 'warn', detail: 'OFFICE_GATEWAY/OFFICE_DM_APPROVALS are set but the office is off', hint: 'set OFFICE_ENABLED=1 or unset them' });
+    return off;
+  }
+  const out: DoctorCheck[] = [];
+  const auth = headlessAuthCheck(cfg, env, opts);
+  if (auth) out.push(auth);
   out.push(o.ownerId
     ? { id: 'office-owner', label: 'Office owner', state: 'ok', detail: 'owner chat user id set' }
     : { id: 'office-owner', label: 'Office owner', state: 'error', detail: 'no owner', hint: 'set OFFICE_OWNER_CHAT_USER_ID (or DISCORD_MY_USER_ID)' });
@@ -109,11 +184,19 @@ function officeChecks(cfg: Config, env: Record<string, string | undefined>): Doc
     ? { id: 'office-channels', label: 'Office channels', state: 'ok', detail: `${o.channels.length} configured (${o.channels.map(c => c.role).join(', ')})` }
     : { id: 'office-channels', label: 'Office channels', state: 'warn', detail: 'none', hint: 'set OFFICE_CHANNELS=role=channelId;...' });
 
+  if (o.dmApprovals && !o.gateway) {
+    out.push({ id: 'office-dm', label: 'Office DM approvals', state: 'warn', detail: 'OFFICE_DM_APPROVALS needs the gateway', hint: 'set OFFICE_GATEWAY=1 (buttons arrive through it)' });
+  } else if (o.gateway) {
+    out.push({ id: 'office-gateway', label: 'Office gateway', state: 'ok', detail: o.dmApprovals ? 'on, with DM approvals' : 'on (polling stays as catch-up)' });
+  }
+
   const roster = loadRoster(o.agentsDir, env);
   out.push(roster.cards.length
     ? { id: 'office-roster', label: 'Office roster', state: 'ok', detail: `${roster.cards.length} agent(s): ${roster.cards.map(c => c.id).join(', ')}` }
     : { id: 'office-roster', label: 'Office roster', state: 'warn', detail: 'no agents', hint: `copy a card into ${o.agentsDir}` });
   for (const er of roster.errors) out.push({ id: 'office-card', label: 'Office card', state: 'error', detail: er.error });
+
+  out.push(...autoStartChecks(cfg, roster.cards));
 
   const cited = [...new Set(roster.cards.flatMap(c => Object.keys(c.tools.mcp)))];
   if (!fs.existsSync(o.mcpConfigFile)) {
@@ -194,7 +277,8 @@ export async function runDoctor(cfg: Config, opts: DoctorOptions = {}): Promise<
   out.push(tokenCheck('panel', 'PANEL_READ_TOKEN', !!cfg.panel.readToken));
 
   if (opts.online) out.push(...await onlineChecks(cfg));
-  out.push(...officeChecks(cfg, env));
+  out.push(...opsChecks(cfg));
+  out.push(...officeChecks(cfg, env, opts));
   return out;
 }
 

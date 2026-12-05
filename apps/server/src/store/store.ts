@@ -139,6 +139,12 @@ export class DeckStore {
     return this.client.db(db).collection(collection).find({}, { readPreference: 'secondaryPreferred' }).toArray();
   }
 
+  /** SQLite only: writes a consistent copy of the database to `target`. */
+  backup(target: string): void {
+    if (!this.sqlite) throw new Error('backup needs a connected SQLite store');
+    this.sqlite.backup(target);
+  }
+
   async close(): Promise<void> {
     this.sqlite?.close();
     this.sqlite = undefined;

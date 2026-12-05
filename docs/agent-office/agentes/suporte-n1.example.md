@@ -22,7 +22,6 @@ gatilhos:
   canais: [support]                 # papel em OFFICE_CHANNELS (support=<id>)
   mencao: true
   autores_permitidos: [owner]       # OFFICE_OWNER_CHAT_USER_ID; texto de outros = conteúdo untrusted
-  cron: null
 
 ferramentas:
   builtin: []                       # sem Bash, Read, Edit, Write, WebFetch

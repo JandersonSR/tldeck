@@ -12,7 +12,7 @@ objetivo_continuo: >
 
 gatilhos:
   horarios: ${OFFICE_DIGEST_TIMES}  # padrão 09:00,13:00,17:00
-  eventos: [office.andon, office.proposta, office.promocao_candidata, office.pedido_merge]
+  # eventos do próprio escritório (andon, proposta, promoção) ainda não são gatilhos de ficha
 
 roteamento:                         # determinístico primeiro (P5)
   regras:

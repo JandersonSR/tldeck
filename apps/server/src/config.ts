@@ -159,6 +159,18 @@ const EnvSchema = z.object({
   OFFICE_LEDGER_DAYS: intWithDefault(90, 7, 3650),
   OFFICE_AUDIT_DAYS: intWithDefault(180, 30, 3650),
   OFFICE_POLL_SEC: intWithDefault(20, 10, 600),
+  OFFICE_MAX_ATTEMPTS: intWithDefault(3, 1, 10),
+  OFFICE_CONCURRENCY: intWithDefault(1, 1, 20),
+  OFFICE_GATEWAY: optStr,
+  OFFICE_DM_APPROVALS: optStr,
+  OFFICE_MAX_RUNS_DAY: z.preprocess(empty, z.coerce.number().int().min(1).max(10000).optional()),
+  OFFICE_WEBHOOK_PORT: z.preprocess(empty, z.coerce.number().int().min(1024).max(65535).optional()),
+  OFFICE_WEBHOOK_SECRET: optStr,
+  TLDECK_HEARTBEAT_URL: optStr,
+  TLDECK_HEARTBEAT_SEC: intWithDefault(60, 15, 3600),
+  TLDECK_BACKUP_DIR: optStr,
+  TLDECK_BACKUP_HOURS: intWithDefault(6, 1, 168),
+  TLDECK_BACKUP_KEEP: intWithDefault(14, 1, 1000),
 });
 
 export const SKILL_ROLES = ['review', 'reviewInbox', 'daily', 'dailyDigest'] as const;
@@ -246,7 +258,22 @@ export interface Config {
     debriefInbox?: string | undefined; digestTimes: string[];
     maxRunsPerAgentDay?: number | undefined; maxUsdPerAgentMonth?: number | undefined;
     engine: 'session' | 'api'; ledgerDays: number; auditDays: number; pollSec: number;
+    /** Runs interrupted or failing for transient reasons are retried up to this many attempts. */
+    maxAttempts: number;
+    /** Runs in flight at once (worker pool); 1 keeps the sequential behavior. */
+    concurrency: number;
+    /** Daily cap of runs across all agents (on top of the per-agent budget). */
+    maxRunsDay?: number | undefined;
+    /** Discord Gateway (WebSocket) for instant messages; polling stays as catch-up. Also enables thread follow-ups. */
+    gateway: boolean;
+    /** Needs-you items are sent to the owner as a DM with buttons (requires the gateway). */
+    dmApprovals: boolean;
+    /** Local webhook listener (127.0.0.1 only); unset = off. Needs `webhookSecret`, otherwise it refuses every request. */
+    webhookPort?: number | undefined;
+    webhookSecret?: string | undefined;
   };
+  /** Always-on server mode: heartbeat to a push monitor and periodic SQLite backups (both off by default). */
+  ops: { heartbeatUrl: string | undefined; heartbeatSec: number; backupDir: string | undefined; backupHours: number; backupKeep: number };
 }
 
 /** Test/build commands the agent may run in the worktree (prefixes; the rest is denied). */
@@ -387,6 +414,18 @@ function parseConfigRaw(env: NodeJS.ProcessEnv): Config {
       ledgerDays: e.OFFICE_LEDGER_DAYS,
       auditDays: e.OFFICE_AUDIT_DAYS,
       pollSec: e.OFFICE_POLL_SEC,
+      maxAttempts: e.OFFICE_MAX_ATTEMPTS,
+      concurrency: e.OFFICE_CONCURRENCY,
+      maxRunsDay: e.OFFICE_MAX_RUNS_DAY,
+      gateway: /^(1|true|yes)$/i.test(e.OFFICE_GATEWAY ?? ''),
+      dmApprovals: /^(1|true|yes)$/i.test(e.OFFICE_DM_APPROVALS ?? ''),
+      webhookPort: e.OFFICE_WEBHOOK_PORT,
+      webhookSecret: e.OFFICE_WEBHOOK_SECRET,
+    },
+    ops: {
+      heartbeatUrl: e.TLDECK_HEARTBEAT_URL, heartbeatSec: e.TLDECK_HEARTBEAT_SEC,
+      backupDir: e.TLDECK_BACKUP_DIR ? path.resolve(REPO_ROOT, e.TLDECK_BACKUP_DIR) : undefined,
+      backupHours: e.TLDECK_BACKUP_HOURS, backupKeep: e.TLDECK_BACKUP_KEEP,
     },
   };
 }

@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
+import { parseCron } from './cron.js';
+import { isKnownEventKind } from './events.js';
 import type { AgentCard } from './types.js';
 
 type Env = Record<string, string | undefined>;
@@ -50,8 +52,24 @@ const CardSchema = z.object({
   cargo: z.string().trim().min(1),
   nivel: z.string(),
   objetivo_continuo: z.string().trim().min(1),
+  areas: z.array(z.string().trim().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/, 'an area is letters, digits, hyphens or underscores (max 40)')).max(20).nullish().transform(v => [...new Set((v ?? []).map(a => a.toLowerCase()))]),
   persona: z.object({ avatar: z.string().nullish(), tom: z.string().nullish() }).nullish(),
-  gatilhos: z.object({ canais: nameList, mencao: z.boolean().nullish() }).nullish(),
+  gatilhos: z.object({
+    canais: nameList,
+    mencao: z.boolean().nullish(),
+    agenda: z.array(z.object({
+      cron: z.string().trim().min(1).superRefine((v, ctx) => {
+        try { parseCron(v); } catch (e) { ctx.addIssue({ code: 'custom', message: `invalid cron "${v}": ${(e as Error).message}` }); }
+      }),
+      pedido: z.string().trim().min(1).max(2000),
+    })).max(20).nullish().transform(v => v ?? []),
+    eventos: z.array(z.object({
+      evento: z.string().trim().superRefine((v, ctx) => {
+        if (!isKnownEventKind(v)) ctx.addIssue({ code: 'custom', message: `unknown event "${v}" (use pr_merged, deploy_done, incident_opened, infra_alert or webhook:<source>)` });
+      }),
+      pedido: z.string().trim().min(1).max(2000),
+    })).max(20).nullish().transform(v => v ?? []),
+  }).nullish(),
   ferramentas: z.object({
     builtin: nameList,
     mcp: z.record(z.string().regex(/^[A-Za-z0-9_-]+$/, 'invalid MCP server name'), McpEntry).nullish(),
@@ -98,6 +116,11 @@ export function parseCard(raw: string, file: string, env: Env = {}): ParseCardRe
     }
     const d = p.data;
     if (d.nivel.trim() !== 'estagiario') throw new CardError(`nivel "${d.nivel}" is not supported yet (MVP: estagiario)`);
+    const schedules = (d.gatilhos?.agenda ?? []).map(a => ({ cron: a.cron, request: a.pedido }));
+    const events = (d.gatilhos?.eventos ?? []).map(e => ({ event: e.evento, request: e.pedido }));
+    if ((schedules.length || events.length) && !(d.gatilhos?.canais ?? []).length) {
+      throw new CardError('gatilhos.agenda/eventos need at least one channel in gatilhos.canais (the answer is posted there)');
+    }
     const builtin = d.ferramentas?.builtin ?? [];
     const bad = builtin.filter(t => !MVP_BUILTIN_TOOLS.includes(t));
     if (bad.length) throw new CardError(`built-in tool not allowed in the MVP: ${bad.join(', ')} (allowed: ${MVP_BUILTIN_TOOLS.join(', ')})`);
@@ -112,7 +135,8 @@ export function parseCard(raw: string, file: string, env: Env = {}): ParseCardRe
         persona: { avatar: d.persona?.avatar ?? undefined, tone: d.persona?.tom ?? undefined },
         level: 'intern',
         goal: d.objetivo_continuo,
-        triggers: { channels: d.gatilhos?.canais ?? [], mention: d.gatilhos?.mencao ?? true },
+        areas: d.areas,
+        triggers: { channels: d.gatilhos?.canais ?? [], mention: d.gatilhos?.mencao ?? true, schedules, events },
         tools: { builtin, mcp },
         permissions: { write: d.permissoes?.escrita ?? [], propose: d.permissoes?.propor ?? [], forbidden: d.permissoes?.proibido ?? [] },
         credentials: d.credenciais ?? [],

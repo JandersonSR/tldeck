@@ -22,6 +22,13 @@ function fake(responses: Array<{ status?: number; json?: unknown }> = []) {
 const HOOK = 'https://discord.com/api/webhooks/123456/abc-DEF_ghi';
 
 describe('OfficeDiscord', () => {
+  it('getMessage exposes whether the bot itself reacted', async () => {
+    const { fetcher } = fake([{ json: { id: '5', channel_id: '1', content: 'x', author: { id: 'u' }, reactions: [{ count: 2, me: true, emoji: { id: null, name: '👀' } }, { count: 1, emoji: { name: '👍' } }] } }, { json: { id: '6', channel_id: '1', author: { id: 'u' } } }]);
+    const d = new OfficeDiscord('tok', new Set(['1']), fetcher);
+    expect((await d.getMessage('1', '5')).reactions).toEqual([{ me: true, emoji: { name: '👀' } }, { me: false, emoji: { name: '👍' } }]);
+    expect((await d.getMessage('1', '6')).reactions).toBeUndefined();
+  });
+
   it('denies writes to channels that are not allowed', async () => {
     const { calls, fetcher } = fake();
     const d = new OfficeDiscord('tok', new Set(['1']), fetcher);
@@ -85,5 +92,30 @@ describe('OfficeDiscord', () => {
     const { fetcher } = fake([{ json: [{ id: 'u1' }, { id: 'u2' }] }]);
     const d = new OfficeDiscord('tok', new Set(), fetcher);
     await expect(d.reactionUsers('1', '5', '👍')).resolves.toEqual(['u1', 'u2']);
+  });
+
+  it('opens only the DM with the owner and writes only there; other DMs and users are denied', async () => {
+    const { calls, fetcher } = fake([{ json: { id: 'DM1' } }, { json: { id: 'm1' } }]);
+    const d = new OfficeDiscord('tok', new Set(['1']), fetcher, 'owner-1');
+    await expect(d.sendWithButtons('DM1', 'x', [])).rejects.toBeInstanceOf(OfficeWriteDenied);
+    await expect(d.openDm('someone-else')).rejects.toBeInstanceOf(OfficeWriteDenied);
+    expect(calls).toHaveLength(0);
+    expect(await d.openDm('owner-1')).toBe('DM1');
+    expect(calls[0]).toMatchObject({ method: 'POST', body: { recipient_id: 'owner-1' } });
+    await d.sendWithButtons('DM1', 'item', [{ customId: 'needs:a:done', label: 'Done', style: 3 }, { customId: 'needs:a:dismissed', label: 'Dismiss', style: 2 }]);
+    expect(calls[1]!.body).toMatchObject({ allowed_mentions: { parse: [] }, components: [{ type: 1, components: [{ type: 2, style: 3, custom_id: 'needs:a:done' }, { type: 2, style: 2, custom_id: 'needs:a:dismissed' }] }] });
+    await expect(d.send('DM2', 'x')).rejects.toBeInstanceOf(OfficeWriteDenied);
+    const noOwner = new OfficeDiscord('tok', new Set(['1']), fetcher);
+    await expect(noOwner.openDm('owner-1')).rejects.toBeInstanceOf(OfficeWriteDenied);
+  });
+
+  it('answers interactions without the bot token and never leaks the interaction token in errors', async () => {
+    const { calls, fetcher } = fake([{ json: {} }, { status: 500 }]);
+    const d = new OfficeDiscord('tok', new Set(['1']), fetcher);
+    await d.respondInteraction('42', 'abc-DEF_1', { type: 7, content: 'ok', clearButtons: true });
+    expect(calls[0]).toMatchObject({ url: expect.stringContaining('/interactions/42/abc-DEF_1/callback'), auth: undefined, body: { type: 7, data: { components: [] } } });
+    await d.respondInteraction('42', 'abc-DEF_1', { type: 4, content: 'no', ephemeral: true }).catch(e => expect(String(e.message)).not.toContain('abc-DEF_1'));
+    expect(calls[1]!.body).toMatchObject({ type: 4, data: { flags: 64 } });
+    await expect(d.respondInteraction('x/../y', 't', { type: 4, content: 'x' })).rejects.toBeInstanceOf(OfficeWriteDenied);
   });
 });

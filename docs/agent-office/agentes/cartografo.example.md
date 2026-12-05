@@ -12,8 +12,13 @@ objetivo_continuo: >
   nos últimos 30 dias, índices atualizados e as lacunas dos debriefs transformadas em conteúdo revisado.
 
 gatilhos:
-  eventos: [merge em branch de produção]   # DEPLOY_PROD_BRANCHES
-  cron: "0 19 * * 1-5"              # agrega o dia; não roda a cada PR
+  canais: [watch]                   # onde a resposta é postada (OFFICE_CHANNELS)
+  agenda:                           # cron no fuso do time (TEAM_TZ_OFFSET_MIN); após uma parada roda no máximo 1 recuperação
+    - cron: "0 19 * * 1-5"          # agrega o dia; não roda a cada PR
+      pedido: "Atualize o mapa das features que mudaram hoje e liste as lacunas dos debriefs."
+  eventos:                          # pr_merged | deploy_done | incident_opened | infra_alert | webhook:<origem>
+    - evento: pr_merged
+      pedido: "Registre qual feature este PR afeta e se o mapa dela precisa mudar."
   entradas: [${OFFICE_DEBRIEF_INBOX}]
 
 ferramentas:

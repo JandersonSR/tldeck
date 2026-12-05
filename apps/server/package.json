@@ -11,6 +11,7 @@
     "test": "vitest run",
     "migrate:prs": "tsx src/cli/migrate-prs.ts",
     "doctor": "tsx src/cli/doctor.ts",
+    "backup": "tsx src/cli/backup.ts",
     "migrate:mongo-to-sqlite": "tsx src/cli/migrate-mongo-to-sqlite.ts"
   },
   "dependencies": {

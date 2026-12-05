@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { budgetPct, budgetTone, precisionLabel } from './office-format';
+import { budgetPct, budgetTone, clockLabel, limitUntil, precisionLabel } from './office-format';
 
 describe('precisionLabel', () => {
   it('shows a dash while nothing was judged', () => {
@@ -26,5 +26,17 @@ describe('budgetPct', () => {
     expect(budgetTone(50)).toBe('success');
     expect(budgetTone(85)).toBe('warning');
     expect(budgetTone(100)).toBe('danger');
+  });
+});
+
+describe('limitUntil', () => {
+  const at = new Date(2026, 0, 5, 9, 5).getTime();
+  it('formats the local clock time with two digits', () => {
+    expect(clockLabel(at)).toBe('09:05');
+  });
+  it('shows only while the window is ahead', () => {
+    expect(limitUntil(at, at - 1000)).toBe('09:05');
+    expect(limitUntil(at, at)).toBeNull();
+    expect(limitUntil(undefined, at)).toBeNull();
   });
 });

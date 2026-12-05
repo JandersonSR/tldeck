@@ -55,18 +55,19 @@ Good tools already cover parts of this. Use them if one part is all you need; TL
 2. [How it works](#how-it-works)
 3. [Requirements](#requirements)
 4. [Install for real](#install-for-real)
-5. [Connecting your tools](#connecting-your-tools)
-6. [Agent sessions (hooks)](#agent-sessions-hooks)
-7. [Background agent runs](#background-agent-runs)
-8. [Staff view](#staff-view)
-9. [Infra in real time](#infra-in-real-time)
-10. [Configuration](#configuration)
-11. [Privacy and security](#privacy-and-security)
-12. [Language](#language)
-13. [Development](#development)
-14. [Troubleshooting](#troubleshooting)
-15. [Uninstalling](#uninstalling)
-16. [Contributing and roadmap](#contributing-and-roadmap)
+5. [Run it 24/7](#run-it-247)
+6. [Connecting your tools](#connecting-your-tools)
+7. [Agent sessions (hooks)](#agent-sessions-hooks)
+8. [Background agent runs](#background-agent-runs)
+9. [Staff view](#staff-view)
+10. [Infra in real time](#infra-in-real-time)
+11. [Configuration](#configuration)
+12. [Privacy and security](#privacy-and-security)
+13. [Language](#language)
+14. [Development](#development)
+15. [Troubleshooting](#troubleshooting)
+16. [Uninstalling](#uninstalling)
+17. [Contributing and roadmap](#contributing-and-roadmap)
 
 ---
 
@@ -149,6 +150,11 @@ The hooks point to this folder's absolute path. Keep the project in a permanent 
 
 To add sample agent cards to a real board, run `npm run demo:sessions` in a second terminal. Remove them with `npm run demo:sessions -- --clear`.
 
+---
+
+## Run it 24/7
+
+The agent office answers in chat only while the deck is running, so for always-on use run it on a machine that stays on (an old laptop, a mini server or a small VPS). [`deploy/README.md`](deploy/README.md) covers both a systemd unit and a Docker image (`docker compose -f deploy/docker-compose.yml up -d --build`). It also explains how to log the office in without a browser (`claude setup-token`), the heartbeat to a push monitor (`TLDECK_HEARTBEAT_URL`), and the SQLite backups (`TLDECK_BACKUP_DIR`). Keep the server private: it listens on `127.0.0.1` only, so reach it through an SSH tunnel. On `SIGTERM` the office puts its running work back in the queue, and it resumes after the restart.
 
 ---
 

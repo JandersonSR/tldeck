@@ -25,6 +25,15 @@ describe('buildArgs', () => {
     expect(args).not.toContain('--no-session-persistence');
   });
 
+  it('resumes a previous session and keeps it persisted', () => {
+    const base = { prompt: '', cwd: '/', model: 'm', tools: [], allowedTools: [], disallowedTools: [], timeoutMs: 1 };
+    const args = buildArgs({ ...base, resumeSessionId: 'sess-1', persistSession: true });
+    expect(args[args.indexOf('--resume') + 1]).toBe('sess-1');
+    expect(args).not.toContain('--no-session-persistence');
+    expect(buildArgs({ ...base, resumeSessionId: 'sess-1' })).not.toContain('--no-session-persistence');
+    expect(buildArgs(base)).not.toContain('--resume');
+  });
+
   it('kit mode and schema flags only appear when asked', () => {
     const base = { prompt: '', cwd: '/', model: 'm', tools: [], allowedTools: [], disallowedTools: [], timeoutMs: 1 };
     const plain = buildArgs(base);
@@ -69,6 +78,13 @@ describe('buildEnv', () => {
 
   it('with allowlist only passes the basics and the listed names', () => {
     expect(buildEnv({ envAllowlist: ['OFFICE_X'] }, base)).toEqual({ PATH: '/bin', HOME: '/h', OFFICE_X: 'x' });
+  });
+
+  it('passes the owner OAuth token through the allowlist, never the API key', () => {
+    const env = buildEnv({ envAllowlist: [] }, { ...base, CLAUDE_CODE_OAUTH_TOKEN: 'oauth' });
+    expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBe('oauth');
+    expect(env.ANTHROPIC_API_KEY).toBeUndefined();
+    expect(buildEnv({}, { ...base, CLAUDE_CODE_OAUTH_TOKEN: 'oauth' }).CLAUDE_CODE_OAUTH_TOKEN).toBe('oauth');
   });
 
   it('the API key only goes through with keepApiKey', () => {

@@ -1,0 +1,22 @@
+# Run from the repository root:  docker compose -f deploy/docker-compose.yml up -d --build
+services:
+  tldeck:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    # The server only listens on 127.0.0.1 (not configurable), so the container shares the host network.
+    network_mode: host
+    restart: unless-stopped
+    env_file: ../.env
+    environment:
+      AGENT_BOARD_DB: /data/data.db
+      TLDECK_BACKUP_DIR: /data/backups
+    volumes:
+      - tldeck-data:/data
+      - tldeck-claude:/home/node/.claude
+    # Gives the office time to put running work back in the queue before the container is killed.
+    stop_grace_period: 30s
+
+volumes:
+  tldeck-data:
+  tldeck-claude:

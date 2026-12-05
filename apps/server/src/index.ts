@@ -24,7 +24,15 @@ store.connect().then(() => {
   if (r.conflicts.length) app.log.warn({ conflicts: r.conflicts }, 'old and new collections both hold data; the old ones were left untouched');
 }).catch(() => app.log.warn({ mongo: store.status }, 'storage unavailable'));
 
-const shutdown = async () => { await app.close(); await store.close(); process.exit(0); };
+// SIGTERM (systemd, docker stop): app.close() waits for the office to put running work back in the queue.
+let closing = false;
+const shutdown = async () => {
+  if (closing) return;
+  closing = true;
+  await app.close();
+  await store.close();
+  process.exit(0);
+};
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
 

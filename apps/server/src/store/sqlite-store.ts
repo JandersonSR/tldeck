@@ -387,5 +387,12 @@ export class SqliteDatabase {
     if (!c) this.cols.set(name, c = new SqliteCollection(this.db, name));
     return c;
   }
+  /** Consistent copy of the live database (VACUUM INTO); the target must not exist yet. */
+  backup(target: string): void {
+    // The path goes inside an SQL string literal: refuse anything that could end it.
+    if (/['"\0]/.test(target)) throw new Error('backup path must not contain quotes');
+    if (this.file === ':memory:') throw new Error('an in-memory database cannot be backed up');
+    this.db.exec(`VACUUM INTO '${target}'`);
+  }
   close(): void { this.db.close(); }
 }

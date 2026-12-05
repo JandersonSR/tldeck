@@ -17,6 +17,7 @@ import { DocRepo, isId, maskFields } from '../store/doc-repo.js';
 import type { DeckStore } from '../store/store.js';
 import { PrsRepo } from '../store/prs-repo.js';
 import type { InfraService } from '../infra/service.js';
+import type { OfficeEvents } from '../office/events.js';
 
 type Mask = (s: string) => { text: string; total: number };
 
@@ -138,7 +139,7 @@ function maskInitiative(x: InitiativeInput, m: (s: string) => string): Initiativ
 
 const localToday = (tzOffsetMin: number) => new Date(Date.now() + tzOffsetMin * 60_000).toISOString().slice(0, 10);
 
-export async function staffRoutes(app: FastifyInstance, opts: { config: Config; store: DeckStore; mask: Mask; infra?: InfraService }): Promise<void> {
+export async function staffRoutes(app: FastifyInstance, opts: { config: Config; store: DeckStore; mask: Mask; infra?: InfraService; events?: OfficeEvents }): Promise<void> {
   const { config, store } = opts;
   const m = (s: string) => opts.mask(s).text;
   const prs = new PrsRepo(store);
@@ -193,6 +194,7 @@ export async function staffRoutes(app: FastifyInstance, opts: { config: Config; 
       status: 'open', services: [], causeChanges: [], fixChanges: [], timeline: [], actions: [], postmortem: { status: 'pending' },
       ...doc, createdAt: now, updatedAt: now,
     } as Incident);
+    opts.events?.emit('incident_opened', { id: String(id), title: doc.title, severity: doc.severity, source: 'manual' });
     return { id };
   });
 

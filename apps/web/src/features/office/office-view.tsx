@@ -1,25 +1,30 @@
 // Agent office: agents with a role, budget and ledger; only the owner commands them.
 // Three blocks: what needs you, the agents (state, usage, precision) and the ledger of the latest runs.
 import type { ReactNode } from 'react';
+import { useState } from 'react';
 import { Briefcase, ExternalLink, Pause, Play } from 'lucide-react';
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
+  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { EmptyState, Mono, Pill, type Tone } from '@/components/common';
 import {
-  useOfficeAgents, useOfficeLedger, useOfficeNeeds, usePauseAgent, useResolveNeed,
+  useOfficeAgents, useOfficeLedger, useOfficeNeeds, useOfficeQueue, usePauseAgent, usePauseAll, useResolveNeed,
   type AgentView, type LedgerItem, type LedgerStatus, type NeedItem, type OfficeLevel,
 } from '@/hooks/use-office';
 import { ago, fmtCost } from '@/lib/format';
 import { k, t } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
-import { budgetPct, budgetTone, precisionLabel } from './office-format';
+import { budgetPct, budgetTone, limitUntil, precisionLabel } from './office-format';
 
 const LEVEL: Record<OfficeLevel, string> = { intern: k('Intern'), junior: k('Junior'), senior: k('Senior') };
 const STATUS: Record<LedgerStatus, { label: string; tone: Tone }> = {
   queued: { label: k('queued'), tone: 'neutral' }, running: { label: k('running'), tone: 'info' }, answered: { label: k('answered'), tone: 'success' },
   andon: { label: k('andon'), tone: 'danger' }, failed: { label: k('failed'), tone: 'danger' }, refused: { label: k('refused'), tone: 'warning' },
 };
-const KIND: Record<NeedItem['kind'], string> = { andon: k('Andon'), budget: k('Budget'), proposal: k('Proposal') };
+const KIND: Record<NeedItem['kind'], string> = { andon: k('Andon'), budget: k('Budget'), proposal: k('Proposal'), limit: k('Usage limit') };
 const BAR = { danger: 'bg-destructive', warning: 'bg-amber-500', success: 'bg-primary', neutral: 'bg-muted-foreground/40' } as const;
 const isHttp = (u?: string): u is string => !!u && /^https?:\/\//.test(u);
 
@@ -28,6 +33,44 @@ function Usage({ label, text, pct }: { label: string; text: string; pct: number 
     <div className="min-w-0">
       <div className="flex items-baseline justify-between gap-2 text-[11px] text-muted-foreground"><span>{label}</span><Mono>{text}</Mono></div>
       <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-muted"><div className={cn('h-full', BAR[budgetTone(pct)])} style={{ width: `${pct ?? 0}%` }} /></div>
+    </div>
+  );
+}
+
+/** Queue counts, the kill switch (with a confirmation) and the usage-limit badge. */
+function QueueStrip() {
+  const q = useOfficeQueue();
+  const pauseAll = usePauseAll();
+  const [confirm, setConfirm] = useState(false);
+  if (!q.data) return null;
+  const { counts, pausedAll, resumeAt, running } = q.data;
+  const until = limitUntil(resumeAt, Date.now());
+  const next = !pausedAll;
+  return (
+    <div className="flex flex-wrap items-center gap-2 rounded-md border p-3 text-sm">
+      <Pill tone={counts.running > 0 ? 'info' : 'neutral'} title={running.map(r => `${r.agentId}: ${r.title}`).join('\n')}>{t('{n} running', { n: counts.running })}</Pill>
+      <Pill>{t('{n} queued', { n: counts.queued })}</Pill>
+      {pausedAll && <Pill tone="warning">{t('All paused')}</Pill>}
+      {until && <Pill tone="warning">{t('limit until {time}', { time: until })}</Pill>}
+      <Button size="sm" variant="outline" className="ml-auto" disabled={pauseAll.isPending} onClick={() => setConfirm(true)}>
+        {next ? <Pause className="size-3.5" /> : <Play className="size-3.5" />}{next ? t('Pause all') : t('Resume all')}
+      </Button>
+      <AlertDialog open={confirm} onOpenChange={setConfirm}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{next ? t('Pause the whole office?') : t('Resume the whole office?')}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {next
+                ? t('No new run starts for any agent. Runs already in progress finish, and requests keep queueing.')
+                : t('Queued requests start running again, within each agent budget.')}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t('Cancel')}</AlertDialogCancel>
+            <AlertDialogAction onClick={() => pauseAll.mutate(next)}>{next ? t('Pause all') : t('Resume all')}</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }
@@ -134,6 +177,7 @@ export function OfficeView() {
   return (
     <div className="mx-auto max-w-4xl space-y-6">
       {data.state === 'error' && data.reason && <p className="rounded-md border border-destructive/40 p-3 text-sm text-destructive">{data.reason}</p>}
+      <QueueStrip />
       <Section title={t('Needs you')} count={needItems.length}>
         {needItems.length === 0
           ? <p className="text-xs text-muted-foreground">{t('Nothing needs you right now.')}</p>

@@ -20,6 +20,7 @@ import { deployDateFrom } from '../domain/deploy-date.js';
 import type { DeckStore } from '../store/store.js';
 import { demoData, seedDemo } from '../demo/seed.js';
 import { PrsRepo, type SyncedGroup, type SyncedPr } from '../store/prs-repo.js';
+import type { OfficeEvents } from '../office/events.js';
 
 export type SourceId = 'github' | 'chat' | 'tracker' | 'prs';
 export interface SourceState { configured: boolean; lastSync?: string | undefined; error?: string | undefined; running: boolean; provider?: string | undefined }
@@ -72,12 +73,13 @@ export class SyncService {
   private readonly chatSettings: ChatSettings;
   readonly trackers: TrackerSource[];
   private readonly prs: PrsRepo;
+  private readonly events: OfficeEvents | undefined;
   private readonly typeRules;
   private readonly isProdBranch: (base: string | undefined) => boolean;
 
   constructor(
     private readonly cfg: Config, private readonly store: DeckStore, private readonly mask: Mask, private readonly log: Pick<FastifyBaseLogger, 'warn' | 'error'>,
-    deps: { chat?: { source: ChatSource; settings: ChatSettings } | undefined; trackers?: TrackerSource[] | undefined } = {},
+    deps: { chat?: { source: ChatSource; settings: ChatSettings } | undefined; trackers?: TrackerSource[] | undefined; events?: OfficeEvents | undefined } = {},
   ) {
     this.gh = cfg.github.org ? new GitHubClient({ token: cfg.github.token, login: cfg.github.login }) : undefined;
     const c = deps.chat ?? chatFrom(cfg);
@@ -85,6 +87,7 @@ export class SyncService {
     this.chatSettings = c?.settings ?? { watchChannels: [], myGroupIds: [], team: [] };
     this.trackers = deps.trackers ?? trackersFrom(cfg);
     this.prs = new PrsRepo(store);
+    this.events = deps.events;
     this.typeRules = parseTypeOrder(cfg.queueTypeOrder);
     this.isProdBranch = prodBranchMatcher(cfg.deploy.prodBranches);
     this.state = {
@@ -260,7 +263,17 @@ export class SyncService {
   projectScope: boolean | null = null;
   get projectsConfigured(): number { return this.cfg.deploy.projects.length; }
 
+  /** Office event `pr_merged` (deduplicated by the office per PR url; it ignores merges older than a day). */
+  private announceMerged(pr: DeployPrNodeT): void {
+    if (pr.state !== 'MERGED' || !pr.mergedAt) return;
+    this.events?.emit('pr_merged', {
+      id: pr.url, at: Date.parse(pr.mergedAt) || Date.now(), repo: pr.repository.nameWithOwner, number: pr.number, title: this.m(pr.title),
+      base: pr.baseRefName, author: pr.author?.login,
+    });
+  }
+
   private toSyncedPr(pr: DeployPrNodeT, names: Map<string, string>): SyncedPr {
+    this.announceMerged(pr);
     const status = deriveStatus({ state: pr.state, reviewDecision: pr.reviewDecision, reviewCount: pr.reviews.totalCount, ...reviewTimes(pr), intoProduction: this.isProdBranch(pr.baseRefName) });
     const owner = names.get(pr.author?.login?.toLowerCase() ?? '') ?? pr.author?.login ?? '?';
     return {

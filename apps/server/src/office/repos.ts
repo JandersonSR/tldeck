@@ -24,12 +24,20 @@ export class LedgerRepo {
     return (await this.col.findOne({ _id: id } as Document)) as unknown as LedgerEntry | null;
   }
 
-  async update(id: string, set: Partial<Omit<LedgerEntry, '_id'>>): Promise<void> {
-    await this.col.updateOne({ _id: id } as Document, { $set: strip(set) });
+  async update(id: string, set: Partial<Omit<LedgerEntry, '_id'>>, unset: Array<keyof LedgerEntry> = []): Promise<void> {
+    const update: Document = { $set: strip(set) };
+    if (unset.length) update.$unset = Object.fromEntries(unset.map(k => [k, '']));
+    await this.col.updateOne({ _id: id } as Document, update);
   }
 
   async byMessageId(messageId: string): Promise<LedgerEntry | null> {
     return (await this.col.findOne({ 'origin.messageId': messageId })) as unknown as LedgerEntry | null;
+  }
+
+  /** Newest entry of an office thread created after `since` (the follow-up parent). */
+  async latestInThread(threadId: string, since: Date): Promise<LedgerEntry | null> {
+    const docs = (await this.col.find({ 'origin.threadId': threadId, createdAt: { $gte: since } }).sort({ createdAt: -1 }).limit(1).toArray()) as unknown as LedgerEntry[];
+    return docs[0] ?? null;
   }
 
   async recent(limit: number, agentId?: string): Promise<LedgerEntry[]> {
@@ -37,15 +45,66 @@ export class LedgerRepo {
     return (await this.col.find(filter).sort({ createdAt: -1 }).limit(limit).toArray()) as unknown as LedgerEntry[];
   }
 
-  /** Waiting runs, oldest first. */
-  async queued(): Promise<LedgerEntry[]> {
-    return (await this.col.find({ status: 'queued' }).sort({ createdAt: 1 }).toArray()) as unknown as LedgerEntry[];
+  /** Runs due now (no `notBefore`, or already reached): lower priority number first, then oldest. */
+  async queued(now = Date.now()): Promise<LedgerEntry[]> {
+    const filter: Document = { status: 'queued', $or: [{ notBefore: { $exists: false } }, { notBefore: { $lte: new Date(now) } }] };
+    return (await this.col.find(filter).sort({ priority: 1, createdAt: 1 }).toArray()) as unknown as LedgerEntry[];
   }
 
-  /** Runs left 'running' by a previous process can never finish: mark them failed. */
-  async failOrphans(): Promise<number> {
-    const r = await this.col.updateMany({ status: 'running' }, { $set: { status: 'failed', error: 'interrupted by restart', endedAt: new Date() } });
-    return r.modifiedCount;
+  /**
+   * Atomic pick: only one caller can move a queued entry to running (it gets the entry back, the others get null).
+   * Sets the start time and the first lease.
+   */
+  async claim(id: string, now: Date, leaseUntil: Date): Promise<LedgerEntry | null> {
+    const r = await this.col.findOneAndUpdate(
+      { _id: id, status: 'queued' } as Document,
+      { $set: { status: 'running', startedAt: now, leaseUntil } },
+      { returnDocument: 'after' },
+    );
+    return r as unknown as LedgerEntry | null;
+  }
+
+  /** Entries in flight, oldest start first. */
+  async running(): Promise<LedgerEntry[]> {
+    return (await this.col.find({ status: 'running' }).sort({ startedAt: 1 }).toArray()) as unknown as LedgerEntry[];
+  }
+
+  /** Entry counts for every status (queue strip). */
+  async countsByStatus(): Promise<Record<LedgerEntry['status'], number>> {
+    const out: Record<LedgerEntry['status'], number> = { queued: 0, running: 0, answered: 0, andon: 0, failed: 0, refused: 0 };
+    for (const d of (await this.col.find({}).toArray()) as unknown as LedgerEntry[]) if (d.status in out) out[d.status]++;
+    return out;
+  }
+
+  /** Counts by status (queue strip, `!office status`). */
+  async countByStatus(status: LedgerEntry['status']): Promise<number> {
+    return (await this.col.find({ status }).toArray()).length;
+  }
+
+  /**
+   * Runs left 'running' by a previous process go back to the queue with one more attempt; past `maxAttempts`
+   * they fail instead. Returns how many were requeued and how many failed.
+   */
+  async recoverRunning(maxAttempts: number, now = new Date()): Promise<{ requeued: number; failed: number }> {
+    const out = { requeued: 0, failed: 0 };
+    const running = (await this.col.find({ status: 'running' }).toArray()) as unknown as LedgerEntry[];
+    for (const e of running) {
+      const attempts = (e.attempts ?? 0) + 1;
+      if (attempts > maxAttempts) {
+        await this.update(e._id, { status: 'failed', attempts, error: 'interrupted too many times', endedAt: now }, ['leaseUntil']);
+        out.failed++;
+      } else {
+        await this.update(e._id, { status: 'queued', attempts }, ['startedAt', 'leaseUntil', 'notBefore']);
+        out.requeued++;
+      }
+    }
+    return out;
+  }
+
+  /** Runs that count against a daily cap shared by all agents (same rule as the per-agent stats). */
+  async runsSince(since: Date): Promise<number> {
+    const docs = (await this.col.find({ createdAt: { $gte: since } }).toArray()) as unknown as LedgerEntry[];
+    return docs.filter(d => d.status !== 'refused' && d.status !== 'queued').length;
   }
 
   /** Entries answered (or given feedback) after `since` still count: stats are by creation date. */
@@ -124,5 +183,18 @@ export class StateRepo {
 
   async set(key: string, value: unknown): Promise<void> {
     await this.col.updateOne({ _id: key } as Document, { $set: { value, updatedAt: new Date() } }, { upsert: true });
+  }
+
+  /** Records that an event (kind+id) was handled, so it never starts the same work twice. */
+  async markSeen(key: string, now = new Date()): Promise<void> {
+    await this.col.updateOne({ _id: `seen:${key}` } as Document, { $set: { group: 'event-seen', updatedAt: now } }, { upsert: true });
+  }
+
+  async wasSeen(key: string): Promise<boolean> {
+    return !!(await this.col.findOne({ _id: `seen:${key}` } as Document));
+  }
+
+  async pruneSeen(days: number, now = Date.now()): Promise<number> {
+    return (await this.col.deleteMany({ group: 'event-seen', updatedAt: { $lt: new Date(now - days * 86_400_000) } })).deletedCount;
   }
 }
