@@ -49,6 +49,14 @@ describe('runDoctor', () => {
     expect(find(await runDoctor(cfgOf({}), { env: {} }), 'office')?.state).toBe('off');
   });
 
+  it('warns when the gateway is set but the office is off, or DM approvals lack the gateway', async () => {
+    expect(find(await runDoctor(cfgOf({ OFFICE_GATEWAY: '1' }), { env: {} }), 'office-gateway')?.state).toBe('warn');
+    const dm = await runDoctor(cfgOf({ OFFICE_ENABLED: '1', OFFICE_DM_APPROVALS: '1', OFFICE_AGENTS_DIR: tmp(), OFFICE_MCP_CONFIG: path.join(tmp(), 'mcp.json') }), { env: {} });
+    expect(find(dm, 'office-dm')?.state).toBe('warn');
+    const ok = await runDoctor(cfgOf({ OFFICE_ENABLED: '1', OFFICE_GATEWAY: '1', OFFICE_AGENTS_DIR: tmp(), OFFICE_MCP_CONFIG: path.join(tmp(), 'mcp.json') }), { env: {} });
+    expect(find(ok, 'office-gateway')?.state).toBe('ok');
+  });
+
   it('office without an owner is an error', async () => {
     const checks = await runDoctor(cfgOf({ OFFICE_ENABLED: '1', OFFICE_AGENTS_DIR: tmp(), OFFICE_MCP_CONFIG: path.join(tmp(), 'mcp.json') }), { env: {} });
     expect(find(checks, 'office-owner')?.state).toBe('error');

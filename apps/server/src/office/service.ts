@@ -13,11 +13,13 @@ import { runClaude, type RunEvent, type RunHandle, type RunSpec } from '../agent
 import { ALWAYS_DENIED } from '../agents/context.js';
 import { agentBudgetReason, startOfLocalDay, startOfLocalMonth } from '../agents/limits.js';
 import { deckRoute, makeAlert, type AlertHub } from '../notify/alert-hub.js';
-import { discordChat, titleOf, type ChatMessage, type ChatSource } from '../sources/chat.js';
+import { discordChat, fromDiscord, titleOf, type ChatMessage, type ChatSource } from '../sources/chat.js';
+import type { DiscordMessage } from '../sources/discord.js';
 import type { DeckStore } from '../store/store.js';
 import { effectiveBudget } from './budget.js';
 import { debriefFileName, renderDebrief } from './debrief.js';
 import { OfficeDiscord } from './discord-office.js';
+import { DiscordGateway, type GatewayHandlers, type GatewayInteraction, type OfficeGateway } from './gateway.js';
 import { buildDigest, dueDigestSlot } from './digest.js';
 import { chunkForDiscord, filterOutput, officeOutputSchema, OfficeAnswer } from './output.js';
 import { buildOfficePrompt, type QuotedMessage } from './prompt.js';
@@ -32,13 +34,15 @@ type Mask = (s: string) => { text: string; total?: number };
 type Log = Pick<FastifyBaseLogger, 'warn' | 'error'>;
 
 export type OfficeReader = Pick<ChatSource, 'messagesSince'>;
-export type OfficeWriter = Pick<OfficeDiscord, 'me' | 'getMessage' | 'react' | 'startThread' | 'send' | 'sendAsPersona' | 'reactionUsers'>;
+export type OfficeWriter = Pick<OfficeDiscord, 'me' | 'getMessage' | 'react' | 'startThread' | 'send' | 'sendAsPersona' | 'reactionUsers' | 'allowThread' | 'openDm' | 'sendWithButtons' | 'respondInteraction'>;
 export type OfficeRun = (spec: RunSpec, onEvent: (e: RunEvent) => void) => RunHandle;
 
 export interface OfficeDeps {
   reader?: OfficeReader; writer?: OfficeWriter; run?: OfficeRun; now?: () => number;
   /** false: no polling timer (tests drive `tick()`). */
   poll?: boolean;
+  /** Builds the gateway (tests inject a fake); default: the real Discord Gateway client. */
+  gateway?: (handlers: GatewayHandlers) => OfficeGateway;
 }
 
 export type OfficeState = 'on' | 'off' | 'error';
@@ -61,6 +65,11 @@ const FEEDBACK_EVERY_MS = 60_000;
 const LEASE_MS = 120_000;
 const LEASE_RENEW_MS = 30_000;
 const NO_LIMIT_WAIT_MS = 30 * 60_000; // usage limit without a reset time in the message
+const THREAD_WINDOW_MS = 7 * DAY;          // owner messages in an office thread this young become follow-ups
+const THREAD_POLL_MS = 72 * 3_600_000;     // polling fallback for threads answered recently
+const THREAD_POLL_MAX = 20;
+const GATEWAY_CATCHUP_SEC = 300;
+const NEEDS_BUTTON = /^needs:([0-9a-f]{24}):(done|dismissed)$/;
 const EMOJI = { seen: '👀', ok: '✅', stop: '🛑', up: '👍', down: '👎' } as const;
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e)).split('\n')[0]!.slice(0, 300);
@@ -87,6 +96,12 @@ export class OfficeService {
   private readonly active = new Set<RunHandle>();
   private readonly poll: boolean;
   private stopping = false;
+  private gateway: OfficeGateway | undefined;
+  private readonly gatewayFactory: ((h: GatewayHandlers) => OfficeGateway) | undefined;
+  private lastCatchUpAt = 0;
+  private dmChannelId: string | undefined;
+  /** Messages from the gateway and from polling are handled one at a time (no duplicate ledger entries). */
+  private chain: Promise<unknown> = Promise.resolve();
 
   constructor(
     private readonly cfg: Config,
@@ -105,8 +120,11 @@ export class OfficeService {
     this.reader = deps.reader;
     this.writer = deps.writer;
     this.poll = deps.poll ?? true;
+    this.gatewayFactory = deps.gateway;
   }
 
+  private get followUps(): boolean { return this.o.gateway; }
+  private get dmApprovals(): boolean { return this.o.gateway && this.o.dmApprovals; }
   private get o() { return this.cfg.office; }
   private channelIds(): string[] { return [...new Set(this.o.channels.map(c => c.id))]; }
 
@@ -128,13 +146,14 @@ export class OfficeService {
     try {
       await this.store.connect();
       const token = this.cfg.discord.token;
-      this.writer ??= new OfficeDiscord(token!, new Set(this.channelIds()));
+      this.writer ??= new OfficeDiscord(token!, new Set(this.channelIds()), fetch, this.o.ownerId);
       this.reader ??= discordChat(token!, this.cfg.discord.guildId);
       const rec = await this.ledgerRepo.recoverRunning(this.o.maxAttempts, new Date(this.now()));
       if (rec.requeued || rec.failed) await this.audit.append({ agentId: 'none', kind: 'recovered', actor: 'system', detail: `${rec.requeued} requeued, ${rec.failed} failed after a restart` });
       this.reloadRoster();
       this.botUserId = (await this.writer.me()).id;
       await this.stateRepo.set('bot', { id: this.botUserId });
+      await this.allowKnownThreads();
     } catch (e) {
       this.state = 'error'; this.reason = errMsg(e);
       this.log.warn({ err: this.reason }, 'office could not start');
@@ -143,6 +162,7 @@ export class OfficeService {
     this.state = 'on'; this.reason = undefined;
     this.startedAt = this.now();
     this.stopping = false;
+    if (this.o.gateway) this.startGateway();
     if (this.poll) this.timer = setInterval(() => void this.tick().catch(e => this.log.warn({ err: errMsg(e) }, 'office tick failed')), this.o.pollSec * 1000);
   }
 
@@ -150,8 +170,37 @@ export class OfficeService {
   async stop(): Promise<void> {
     this.stopping = true;
     clearInterval(this.timer);
+    await this.gateway?.stop().catch(() => undefined);
     for (const h of this.active) h.cancel();
     await this.idle();
+  }
+
+  private startGateway(): void {
+    const handlers: GatewayHandlers = {
+      onMessage: m => this.onGatewayMessage(m),
+      onInteraction: i => void this.handleInteraction(i).catch(e => this.log.warn({ err: errMsg(e) }, 'office interaction failed')),
+    };
+    this.gateway = this.gatewayFactory
+      ? this.gatewayFactory(handlers)
+      : new DiscordGateway({ token: this.cfg.discord.token!, log: this.log, ...handlers });
+    this.gateway.start();
+  }
+
+  /** Threads the office created stay writable after a restart. */
+  private async allowKnownThreads(): Promise<void> {
+    const since = this.now() - THREAD_WINDOW_MS;
+    for (const e of await this.ledgerRepo.recent(500)) {
+      if (e.origin.threadId && new Date(e.createdAt).getTime() >= since) this.writer!.allowThread(e.origin.threadId);
+    }
+  }
+
+  private onGatewayMessage(dm: DiscordMessage): void {
+    if (this.state !== 'on' || this.stopping) return;
+    const m = fromDiscord(dm, `https://discord.com/channels/${this.cfg.discord.guildId ?? '@me'}/${dm.channel_id}/${dm.id}`);
+    void (async () => {
+      await this.handleMessage(m, await this.pausedSet());
+      this.drain();
+    })().catch(e => this.log.warn({ err: errMsg(e) }, 'office gateway message failed'));
   }
 
   private reloadRoster(): void {
@@ -170,7 +219,10 @@ export class OfficeService {
     this.ticking = true;
     try {
       this.reloadRoster();
-      for (const ch of this.channelIds()) await this.pollChannel(ch).catch(e => this.log.warn({ err: errMsg(e) }, 'office poll failed'));
+      if (this.catchUpDue()) {
+        for (const ch of this.channelIds()) await this.pollChannel(ch).catch(e => this.log.warn({ err: errMsg(e) }, 'office poll failed'));
+        if (this.followUps) await this.pollThreads().catch(e => this.log.warn({ err: errMsg(e) }, 'office thread poll failed'));
+      }
       this.drain();
       await this.collectFeedback().catch(e => this.log.warn({ err: errMsg(e) }, 'office feedback failed'));
       await this.maybeDigest().catch(e => this.log.warn({ err: errMsg(e) }, 'office digest failed'));
@@ -180,16 +232,38 @@ export class OfficeService {
     }
   }
 
+  /** With a live gateway, polling is only a catch-up every max(OFFICE_POLL_SEC, 300) s; otherwise it runs every tick. */
+  private catchUpDue(): boolean {
+    if (!this.gateway?.ready) { this.lastCatchUpAt = this.now(); return true; }
+    if (this.now() - this.lastCatchUpAt < Math.max(this.o.pollSec, GATEWAY_CATCHUP_SEC) * 1000) return false;
+    this.lastCatchUpAt = this.now();
+    return true;
+  }
+
+  /** Polling fallback for follow-ups: threads of entries answered in the last 72 h. */
+  private async pollThreads(): Promise<void> {
+    const now = this.now();
+    const seen = new Map<string, number>();
+    for (const e of await this.ledgerRepo.recent(200)) {
+      const t = e.origin.threadId;
+      const ended = e.endedAt ? new Date(e.endedAt).getTime() : 0;
+      if (!t || !ended || now - ended > THREAD_POLL_MS || (e.status !== 'answered' && e.status !== 'andon')) continue;
+      seen.set(t, Math.max(seen.get(t) ?? 0, ended));
+      if (seen.size >= THREAD_POLL_MAX) break;
+    }
+    for (const [thread, since] of seen) await this.pollChannel(thread, since).catch(e => this.log.warn({ err: errMsg(e) }, 'office thread poll failed'));
+  }
+
   private async pausedSet(): Promise<Set<string>> {
     const out = new Set<string>();
     for (const c of this.roster.cards) if ((await this.stateRepo.get<{ paused: boolean }>(`agent:${c.id}`))?.paused) out.add(c.id);
     return out;
   }
 
-  private async pollChannel(channelId: string): Promise<void> {
+  private async pollChannel(channelId: string, fallbackSinceMs = this.startedAt): Promise<void> {
     const key = `cursor:${channelId}`;
     const cursor = await this.stateRepo.get<{ lastId?: string; lastMs?: number }>(key);
-    const sinceMs = cursor?.lastMs ?? this.startedAt;
+    const sinceMs = cursor?.lastMs ?? fallbackSinceMs;
     const msgs = await this.reader!.messagesSince(channelId, sinceMs, 100);
     const paused = await this.pausedSet();
     let last = cursor;
@@ -203,7 +277,37 @@ export class OfficeService {
     if (last && last !== cursor) await this.stateRepo.set(key, last);
   }
 
-  private async handleMessage(m: ChatMessage, paused: Set<string>): Promise<void> {
+  private handleMessage(m: ChatMessage, paused: Set<string>): Promise<void> {
+    const p = this.chain.then(() => this.handleMessageNow(m, paused));
+    this.chain = p.catch(() => undefined);
+    return p;
+  }
+
+  /** Owner message in a thread the office created (last 7 days): a follow-up that resumes the same session. */
+  private async followUp(m: ChatMessage, paused: Set<string>): Promise<void> {
+    if (!this.followUps || m.isBot || m.authorId !== this.o.ownerId) return;
+    const parent = await this.ledgerRepo.latestInThread(m.channelId, new Date(this.now() - THREAD_WINDOW_MS));
+    if (!parent) return;
+    const text = m.text.replace(new RegExp(`<@!?${this.botUserId.replace(/\W/g, '')}>`, 'g'), ' ').replace(/\s+/g, ' ').trim();
+    if (!text) return;
+    const card = this.roster.cards.find(c => c.id === parent.agentId);
+    if (!card || paused.has(card.id)) return;
+    if (await this.ledgerRepo.byMessageId(m.id)) return;
+    if (await this.claimedByBot(m)) return;
+    const entry = await this.ledgerRepo.create({
+      agentId: card.id, level: card.level,
+      origin: { provider: 'discord', channelId: m.channelId, messageId: m.id, threadId: m.channelId, url: m.url },
+      authorId: m.authorId, titleMasked: this.mask(titleOf(text)).text, requestMasked: this.mask(text).text,
+      status: 'queued', model: card.budget.model, tools: [], denied: [], costUsd: 0, durationMs: 0, turns: 0, outputHash: '', replyIds: [], feedback: null,
+      maskedCount: this.mask(text).total ?? 0, attempts: 0, priority: 1, parentId: parent._id, trigger: { kind: 'followup', ref: parent._id },
+      ...(parent.sessionId ? { resumeSessionId: parent.sessionId } : {}), createdAt: new Date(this.now()),
+    });
+    await this.react(m, EMOJI.seen);
+    await this.audit.append({ agentId: card.id, ledgerId: entry._id, kind: 'queued', actor: 'owner', detail: `follow-up: ${entry.titleMasked}` });
+  }
+
+  private async handleMessageNow(m: ChatMessage, paused: Set<string>): Promise<void> {
+    if (!this.channelIds().includes(m.channelId)) { await this.followUp(m, paused); return; }
     if (await this.ownerCommand(m)) return;
     const decision = routeMessage(
       { authorId: m.authorId, isBot: m.isBot, channelId: m.channelId, text: m.text, mentions: m.mentions },
@@ -335,9 +439,20 @@ export class OfficeService {
       return;
     }
 
+    // 2b. follow-up: the parent's session (known only after the parent ran)
+    let resumeSessionId = entry.resumeSessionId;
+    if (entry.trigger?.kind === 'followup' && !resumeSessionId) {
+      resumeSessionId = entry.parentId ? (await this.ledgerRepo.get(entry.parentId))?.sessionId : undefined;
+      if (!resumeSessionId) {
+        await this.fail(entry, msg, 'the session of the original answer is not available');
+        return;
+      }
+      await this.ledgerRepo.update(entry._id, { resumeSessionId });
+    }
+
     // 3. run
     await this.ledgerRepo.update(entry._id, { status: 'running', startedAt: new Date(nowMs), leaseUntil: new Date(nowMs + LEASE_MS) });
-    const spec = this.buildSpec(card, entry, quoted);
+    const spec = this.buildSpec(card, { ...entry, ...(resumeSessionId ? { resumeSessionId } : {}) }, quoted);
     if ('error' in spec) {
       await this.fail(entry, msg, spec.error);
       return;
@@ -413,7 +528,7 @@ export class OfficeService {
     await this.ledgerRepo.update(entry._id, { status: 'queued', notBefore: new Date(resumeAt) }, ['startedAt', 'leaseUntil']);
     await this.audit.append({ agentId: entry.agentId, ledgerId: entry._id, kind: 'limit', actor: 'system', detail: 'usage or rate limit reached; queue paused' });
     if (sameWindow) return;
-    await this.needsRepo.create({
+    await this.addNeed({
       kind: 'limit', agentId: entry.agentId, ledgerId: entry._id, title: 'Usage limit reached',
       detail: `The office pauses until ${new Date(resumeAt).toISOString()} and then continues the queue.`, link: entry.origin.url,
     });
@@ -441,7 +556,9 @@ export class OfficeService {
       prompt, appendSystemPrompt, cwd: path.join(os.homedir(), '.agent-board', 'office', card.id), model: card.budget.model,
       tools: card.tools.builtin, allowedTools, disallowedTools, mcpConfig, jsonSchema: officeOutputSchema,
       timeoutMs: card.budget.timeoutMin * 60_000, envAllowlist: card.credentials, keepApiKey: this.o.engine === 'api',
-      ...(entry.resumeSessionId ? { resumeSessionId: entry.resumeSessionId, persistSession: true } : {}),
+      // With follow-ups on, every office session is kept so the owner can continue it in the thread.
+      ...(this.followUps || entry.resumeSessionId ? { persistSession: true } : {}),
+      ...(entry.resumeSessionId ? { resumeSessionId: entry.resumeSessionId } : {}),
     };
   }
 
@@ -449,7 +566,7 @@ export class OfficeService {
     await this.ledgerRepo.update(entry._id, { status: 'refused', refusal, andonReason: detail.slice(0, 300), endedAt: new Date(this.now()) });
     await this.react(msg, EMOJI.stop);
     await this.audit.append({ agentId: entry.agentId, ledgerId: entry._id, kind: `refused_${refusal}`, actor: 'system', detail });
-    await this.needsRepo.create({ kind, agentId: entry.agentId, ledgerId: entry._id, title: entry.titleMasked, detail: this.mask(detail).text, link: entry.origin.url });
+    await this.addNeed({ kind, agentId: entry.agentId, ledgerId: entry._id, title: entry.titleMasked, detail: this.mask(detail).text, link: entry.origin.url });
   }
 
   private async fail(entry: LedgerEntry, msg: { channelId: string; id: string }, error: string): Promise<void> {
@@ -475,7 +592,9 @@ export class OfficeService {
     const replyIds: string[] = [];
     let threadId: string | undefined;
     try {
-      threadId = await this.writer!.startThread(msg.channelId, msg.id, entry.titleMasked || card.name);
+      threadId = entry.trigger?.kind === 'followup' && entry.origin.threadId
+        ? entry.origin.threadId
+        : await this.writer!.startThread(msg.channelId, msg.id, entry.titleMasked || card.name);
       const webhook = this.personaWebhook(card, msg.channelId);
       for (const chunk of chunkForDiscord(text || '(empty answer)')) {
         const sent = webhook
@@ -495,7 +614,7 @@ export class OfficeService {
     await this.react(msg, andon ? EMOJI.stop : EMOJI.ok);
     await this.audit.append({ agentId: card.id, ledgerId: entry._id, kind: andon ? 'andon' : 'answered', actor: 'agent', detail: reason ?? entry.titleMasked });
     if (andon) {
-      await this.needsRepo.create({ kind: 'andon', agentId: card.id, ledgerId: entry._id, title: entry.titleMasked, detail: reason ?? '', link: entry.origin.url });
+      await this.addNeed({ kind: 'andon', agentId: card.id, ledgerId: entry._id, title: entry.titleMasked, detail: reason ?? '', link: entry.origin.url });
       await this.hub.send(makeAlert({
         kind: 'office_andon', title: `Office: ${card.name} raised the andon cord`, body: reason ?? entry.titleMasked,
         tag: `office:andon:${entry._id}`, url: deckRoute('office'),
@@ -611,6 +730,44 @@ export class OfficeService {
       pausedAll: !!(await this.stateRepo.get<{ paused: boolean }>('office:pausedAll'))?.paused,
       ...(lim && lim.at > this.now() ? { resumeAt: lim.at } : {}),
     };
+  }
+
+  /** Creates a Needs-you item and, with DM approvals on, sends it to the owner with Done/Dismiss buttons. */
+  private async addNeed(item: Parameters<NeedsRepo['create']>[0]): Promise<NeedsItem> {
+    const n = await this.needsRepo.create(item);
+    if (this.dmApprovals && this.state === 'on') await this.dmNeed(n).catch(e => this.log.warn({ err: errMsg(e) }, 'office DM approval failed'));
+    return n;
+  }
+
+  private async dmChannel(): Promise<string> {
+    this.dmChannelId ??= await this.writer!.openDm(this.o.ownerId!);
+    return this.dmChannelId;
+  }
+
+  private async dmNeed(n: NeedsItem): Promise<void> {
+    const body = this.mask(`${n.title}\n${n.detail}`).text.slice(0, 1700);
+    await this.writer!.sendWithButtons(await this.dmChannel(), `Needs you (${n.kind}, ${n.agentId}):\n${body}`, [
+      { customId: `needs:${n._id}:done`, label: 'Done', style: 3 },
+      { customId: `needs:${n._id}:dismissed`, label: 'Dismiss', style: 2 },
+    ]);
+  }
+
+  /** Button press on a Needs-you DM. Only the owner may resolve; anyone else gets an ephemeral refusal. */
+  private async handleInteraction(i: GatewayInteraction): Promise<void> {
+    if (!this.dmApprovals || this.state !== 'on' || i.type !== 3) return;
+    const m = NEEDS_BUTTON.exec(i.data?.custom_id ?? '');
+    if (!m) return;
+    const userId = i.user?.id ?? i.member?.user.id;
+    if (!userId || userId !== this.o.ownerId) {
+      await this.writer!.respondInteraction(i.id, i.token, { type: 4, content: 'You are not allowed to do this.', ephemeral: true });
+      return;
+    }
+    const resolution = m[2] as 'done' | 'dismissed';
+    const item = await this.resolve(m[1]!, resolution);
+    await this.writer!.respondInteraction(i.id, i.token, {
+      type: 7, clearButtons: true,
+      content: item ? `${this.mask(item.title).text.slice(0, 200)}\nMarked as ${resolution}.` : 'Already resolved.',
+    });
   }
 
   needs(status: 'open' | 'resolved'): Promise<NeedsItem[]> { return this.needsRepo.list(status); }

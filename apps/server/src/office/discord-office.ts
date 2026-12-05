@@ -29,13 +29,18 @@ const User = z.object({ id: z.string(), username: z.string().optional() });
 
 type Fetcher = typeof fetch;
 
+export interface OfficeButton { customId: string; label: string; /** 1 primary, 2 secondary, 3 success, 4 danger */ style: 1 | 2 | 3 | 4 }
+
 export class OfficeDiscord {
   private readonly threads = new Set<string>();
+  /** The single DM channel with the owner (set by `openDm`); no other DM is ever writable. */
+  private dmChannelId: string | undefined;
 
   constructor(
     private readonly token: string,
     private readonly allowedChannelIds: Set<string>,
     private readonly fetcher: Fetcher = fetch,
+    private readonly ownerId?: string,
   ) {}
 
   /** Lets the office write to a thread it knows is its own (e.g. after a restart). */
@@ -44,7 +49,7 @@ export class OfficeDiscord {
   }
 
   private assertWritable(channelId: string): void {
-    if (!this.allowedChannelIds.has(channelId) && !this.threads.has(channelId)) {
+    if (!this.allowedChannelIds.has(channelId) && !this.threads.has(channelId) && channelId !== this.dmChannelId) {
       throw new OfficeWriteDenied(`Channel ${channelId} is not writable by the office`);
     }
   }
@@ -116,6 +121,36 @@ export class OfficeDiscord {
       await this.call('POST', `${API}/channels/${channelId}/messages`, { content, allowed_mentions: NO_MENTIONS }, true),
     );
     return { id: m.id };
+  }
+
+  /** Opens (or reuses) the DM with the owner. Any other recipient is denied. The DM channel becomes writable. */
+  async openDm(userId: string): Promise<string> {
+    if (!this.ownerId || userId !== this.ownerId) throw new OfficeWriteDenied('Direct messages are only allowed with the owner');
+    const ch = Channel.parse(await this.call('POST', `${API}/users/@me/channels`, { recipient_id: userId }, true));
+    this.dmChannelId = ch.id;
+    return ch.id;
+  }
+
+  /** Sends a message with buttons (action row of type 2 components). */
+  async sendWithButtons(channelId: string, content: string, buttons: OfficeButton[]): Promise<{ id: string }> {
+    this.assertWritable(channelId);
+    const components = [{
+      type: 1,
+      components: buttons.slice(0, 5).map(b => ({ type: 2, style: b.style, label: b.label.slice(0, 80), custom_id: b.customId.slice(0, 100) })),
+    }];
+    const m = Msg.pick({ id: true }).parse(
+      await this.call('POST', `${API}/channels/${channelId}/messages`, { content, components, allowed_mentions: NO_MENTIONS }, true),
+    );
+    return { id: m.id };
+  }
+
+  /** Answers an interaction (button press). The interaction token is a credential: it only goes into the URL, never into errors. */
+  async respondInteraction(interactionId: string, interactionToken: string, body: { type: 4 | 7; content: string; ephemeral?: boolean; clearButtons?: boolean }): Promise<void> {
+    if (!/^\d+$/.test(interactionId) || !/^[\w-]+$/.test(interactionToken)) throw new OfficeWriteDenied('Invalid interaction');
+    const data: Record<string, unknown> = { content: body.content, allowed_mentions: NO_MENTIONS };
+    if (body.ephemeral) data.flags = 64;
+    if (body.clearButtons) data.components = [];
+    await this.call('POST', `${API}/interactions/${interactionId}/${interactionToken}/callback`, { type: body.type, data }, false);
   }
 
   async sendAsPersona(

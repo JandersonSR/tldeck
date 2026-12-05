@@ -34,6 +34,12 @@ export class LedgerRepo {
     return (await this.col.findOne({ 'origin.messageId': messageId })) as unknown as LedgerEntry | null;
   }
 
+  /** Newest entry of an office thread created after `since` (the follow-up parent). */
+  async latestInThread(threadId: string, since: Date): Promise<LedgerEntry | null> {
+    const docs = (await this.col.find({ 'origin.threadId': threadId, createdAt: { $gte: since } }).sort({ createdAt: -1 }).limit(1).toArray()) as unknown as LedgerEntry[];
+    return docs[0] ?? null;
+  }
+
   async recent(limit: number, agentId?: string): Promise<LedgerEntry[]> {
     const filter: Document = agentId ? { agentId } : {};
     return (await this.col.find(filter).sort({ createdAt: -1 }).limit(limit).toArray()) as unknown as LedgerEntry[];

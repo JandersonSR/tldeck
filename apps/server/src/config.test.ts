@@ -97,7 +97,7 @@ describe('parseConfig', () => {
   it('always-on settings are off by default and keep the previous office behavior', () => {
     const c = parseConfig({});
     expect(c.ops).toEqual({ heartbeatUrl: undefined, heartbeatSec: 60, backupDir: undefined, backupHours: 6, backupKeep: 14 });
-    expect(c.office).toMatchObject({ enabled: false, maxAttempts: 3, maxRunsDay: undefined });
+    expect(c.office).toMatchObject({ enabled: false, maxAttempts: 3, maxRunsDay: undefined, gateway: false, dmApprovals: false });
   });
 
   it('reads heartbeat, backup and queue limits', () => {
@@ -120,5 +120,10 @@ describe('parseConfig', () => {
 
   it('refuses limits out of range', () => {
     expect(() => parseConfig({ MAX_CONCURRENT_SESSIONS: '99' })).toThrow();
+  });
+
+  it('reads the office gateway and DM approval switches', () => {
+    expect(parseConfig({ OFFICE_GATEWAY: '1', OFFICE_DM_APPROVALS: 'true' }).office).toMatchObject({ gateway: true, dmApprovals: true });
+    expect(parseConfig({ OFFICE_GATEWAY: '0' }).office.gateway).toBe(false);
   });
 });

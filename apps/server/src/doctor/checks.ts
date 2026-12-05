@@ -137,7 +137,11 @@ function headlessAuthCheck(cfg: Config, env: Record<string, string | undefined>,
 
 function officeChecks(cfg: Config, env: Record<string, string | undefined>, opts: DoctorOptions = {}): DoctorCheck[] {
   const o = cfg.office;
-  if (!o.enabled) return [{ id: 'office', label: 'Office', state: 'off', detail: 'disabled', hint: 'set OFFICE_ENABLED=1 to turn it on' }];
+  if (!o.enabled) {
+    const off: DoctorCheck[] = [{ id: 'office', label: 'Office', state: 'off', detail: 'disabled', hint: 'set OFFICE_ENABLED=1 to turn it on' }];
+    if (o.gateway || o.dmApprovals) off.push({ id: 'office-gateway', label: 'Office gateway', state: 'warn', detail: 'OFFICE_GATEWAY/OFFICE_DM_APPROVALS are set but the office is off', hint: 'set OFFICE_ENABLED=1 or unset them' });
+    return off;
+  }
   const out: DoctorCheck[] = [];
   const auth = headlessAuthCheck(cfg, env, opts);
   if (auth) out.push(auth);
@@ -150,6 +154,12 @@ function officeChecks(cfg: Config, env: Record<string, string | undefined>, opts
   out.push(o.channels.length
     ? { id: 'office-channels', label: 'Office channels', state: 'ok', detail: `${o.channels.length} configured (${o.channels.map(c => c.role).join(', ')})` }
     : { id: 'office-channels', label: 'Office channels', state: 'warn', detail: 'none', hint: 'set OFFICE_CHANNELS=role=channelId;...' });
+
+  if (o.dmApprovals && !o.gateway) {
+    out.push({ id: 'office-dm', label: 'Office DM approvals', state: 'warn', detail: 'OFFICE_DM_APPROVALS needs the gateway', hint: 'set OFFICE_GATEWAY=1 (buttons arrive through it)' });
+  } else if (o.gateway) {
+    out.push({ id: 'office-gateway', label: 'Office gateway', state: 'ok', detail: o.dmApprovals ? 'on, with DM approvals' : 'on (polling stays as catch-up)' });
+  }
 
   const roster = loadRoster(o.agentsDir, env);
   out.push(roster.cards.length
