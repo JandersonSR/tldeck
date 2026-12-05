@@ -122,6 +122,14 @@ describe('parseConfig', () => {
     expect(() => parseConfig({ MAX_CONCURRENT_SESSIONS: '99' })).toThrow();
   });
 
+  it('webhook listener is off by default and validates its port', () => {
+    expect(parseConfig({}).office).toMatchObject({ webhookPort: undefined, webhookSecret: undefined });
+    expect(parseConfig({ OFFICE_WEBHOOK_PORT: '', OFFICE_WEBHOOK_SECRET: '' }).office).toMatchObject({ webhookPort: undefined, webhookSecret: undefined });
+    expect(parseConfig({ OFFICE_WEBHOOK_PORT: '9911', OFFICE_WEBHOOK_SECRET: 's3cret' }).office).toMatchObject({ webhookPort: 9911, webhookSecret: 's3cret' });
+    expect(() => parseConfig({ OFFICE_WEBHOOK_PORT: '80' })).toThrow();
+    expect(() => parseConfig({ OFFICE_WEBHOOK_PORT: '70000' })).toThrow();
+  });
+
   it('reads the office gateway and DM approval switches', () => {
     expect(parseConfig({ OFFICE_GATEWAY: '1', OFFICE_DM_APPROVALS: 'true' }).office).toMatchObject({ gateway: true, dmApprovals: true });
     expect(parseConfig({ OFFICE_GATEWAY: '0' }).office.gateway).toBe(false);

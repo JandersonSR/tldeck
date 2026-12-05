@@ -13,7 +13,13 @@ export interface AgentCard {
   persona: { avatar?: string | undefined; tone?: string | undefined };
   level: AgentLevel;
   goal: string;
-  triggers: { channels: string[]; mention: boolean };
+  triggers: {
+    channels: string[]; mention: boolean;
+    /** Cron schedules (team time zone); each run asks `request`. Off when empty. */
+    schedules: Array<{ cron: string; request: string }>;
+    /** Deck or webhook events that start a run; each asks `request` with the masked payload as untrusted data. */
+    events: Array<{ event: string; request: string }>;
+  };
   tools: { builtin: string[]; mcp: Record<string, { allow: string[]; deny: string[] }> };
   permissions: { write: string[]; propose: string[]; forbidden: string[] };
   /** Names of environment variables the agent process may receive. */

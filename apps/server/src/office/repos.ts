@@ -159,4 +159,17 @@ export class StateRepo {
   async set(key: string, value: unknown): Promise<void> {
     await this.col.updateOne({ _id: key } as Document, { $set: { value, updatedAt: new Date() } }, { upsert: true });
   }
+
+  /** Records that an event (kind+id) was handled, so it never starts the same work twice. */
+  async markSeen(key: string, now = new Date()): Promise<void> {
+    await this.col.updateOne({ _id: `seen:${key}` } as Document, { $set: { group: 'event-seen', updatedAt: now } }, { upsert: true });
+  }
+
+  async wasSeen(key: string): Promise<boolean> {
+    return !!(await this.col.findOne({ _id: `seen:${key}` } as Document));
+  }
+
+  async pruneSeen(days: number, now = Date.now()): Promise<number> {
+    return (await this.col.deleteMany({ group: 'event-seen', updatedAt: { $lt: new Date(now - days * 86_400_000) } })).deletedCount;
+  }
 }

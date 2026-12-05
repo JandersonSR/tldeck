@@ -12,7 +12,9 @@ objetivo_continuo: >
   problemas de correção, segurança, quebra de contrato e violação de convenções.
 
 gatilhos:
-  eventos: [github.pull_request.ready_for_review]
+  eventos:                          # webhook assinado (OFFICE_WEBHOOK_PORT + OFFICE_WEBHOOK_SECRET), origem "github"
+    - evento: webhook:github:pull_request
+      pedido: "Revise o PR descrito no evento, só se ele estiver pronto para revisão."
   canais: [prs]
   mencao: true
 

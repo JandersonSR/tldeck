@@ -57,6 +57,47 @@ describe('runDoctor', () => {
     expect(find(ok, 'office-gateway')?.state).toBe('ok');
   });
 
+  it('checks webhook port/secret consistency without printing the secret', async () => {
+    const base = { OFFICE_ENABLED: '1', OFFICE_AGENTS_DIR: tmp(), OFFICE_MCP_CONFIG: path.join(tmp(), 'mcp.json') };
+    const run = (env: Record<string, string>) => runDoctor(cfgOf({ ...base, ...env }), { env: {} });
+    expect(find(await run({}), 'office-webhook')).toBeUndefined();
+    expect(find(await run({ OFFICE_WEBHOOK_PORT: '9911' }), 'office-webhook')?.state).toBe('error');
+    expect(find(await run({ OFFICE_WEBHOOK_SECRET: 'long-enough-secret-value' }), 'office-webhook')?.state).toBe('warn');
+    expect(find(await run({ OFFICE_WEBHOOK_PORT: '9911', OFFICE_WEBHOOK_SECRET: 'short' }), 'office-webhook')?.state).toBe('warn');
+    expect(find(await run({ OFFICE_WEBHOOK_PORT: '9999', OFFICE_WEBHOOK_SECRET: 'long-enough-secret-value' }), 'office-webhook')?.state).toBe('error'); // same as the deck port
+    const noCard = await run({ OFFICE_WEBHOOK_PORT: '9911', OFFICE_WEBHOOK_SECRET: 'long-enough-secret-value' });
+    expect(find(noCard, 'office-webhook')?.state).toBe('warn');
+    expect(JSON.stringify(noCard)).not.toContain('long-enough-secret-value');
+    expect(find(await runDoctor(cfgOf({ OFFICE_WEBHOOK_PORT: '9911' }), { env: {} }), 'office-webhook')?.state).toBe('warn'); // office off
+  });
+
+  it('with a webhook card the listener check is ok, and a schedule without a configured channel is an error', async () => {
+    const dir = tmp();
+    fs.writeFileSync(path.join(dir, 'a.md'), `---
+id: bot-a
+nome: A
+cargo: Role
+nivel: estagiario
+objetivo_continuo: Do things
+gatilhos:
+  canais: [support]
+  agenda:
+    - cron: "0 9 * * 1-5"
+      pedido: "Summarize."
+  eventos:
+    - evento: webhook:ci
+      pedido: "Check."
+---
+Body`);
+    const env = { OFFICE_ENABLED: '1', OFFICE_AGENTS_DIR: dir, OFFICE_MCP_CONFIG: path.join(tmp(), 'mcp.json'), OFFICE_WEBHOOK_PORT: '9911', OFFICE_WEBHOOK_SECRET: 'long-enough-secret-value' };
+    const ok = await runDoctor(cfgOf({ ...env, OFFICE_CHANNELS: 'support=C1' }), { env: {} });
+    expect(find(ok, 'office-webhook')?.state).toBe('ok');
+    expect(find(ok, 'office-auto')?.detail).toBe('1 schedule(s), 1 event trigger(s)');
+    expect(find(ok, 'office-auto-channel')).toBeUndefined();
+    const lost = await runDoctor(cfgOf({ ...env, OFFICE_CHANNELS: 'watch=C2' }), { env: {} });
+    expect(find(lost, 'office-auto-channel')).toMatchObject({ state: 'error' });
+  });
+
   it('office without an owner is an error', async () => {
     const checks = await runDoctor(cfgOf({ OFFICE_ENABLED: '1', OFFICE_AGENTS_DIR: tmp(), OFFICE_MCP_CONFIG: path.join(tmp(), 'mcp.json') }), { env: {} });
     expect(find(checks, 'office-owner')?.state).toBe('error');

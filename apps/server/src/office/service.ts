@@ -19,6 +19,8 @@ import type { DeckStore } from '../store/store.js';
 import { effectiveBudget } from './budget.js';
 import { debriefFileName, renderDebrief } from './debrief.js';
 import { OfficeDiscord } from './discord-office.js';
+import { nextAfter } from './cron.js';
+import { eventMatches, hashId, renderPayload, type DeckEvent, type OfficeEvents } from './events.js';
 import { DiscordGateway, type GatewayHandlers, type GatewayInteraction, type OfficeGateway } from './gateway.js';
 import { buildDigest, dueDigestSlot } from './digest.js';
 import { chunkForDiscord, filterOutput, officeOutputSchema, OfficeAnswer } from './output.js';
@@ -43,6 +45,8 @@ export interface OfficeDeps {
   poll?: boolean;
   /** Builds the gateway (tests inject a fake); default: the real Discord Gateway client. */
   gateway?: (handlers: GatewayHandlers) => OfficeGateway;
+  /** Deck event bus: events matching a card's `gatilhos.eventos` start runs (off without it). */
+  events?: OfficeEvents;
 }
 
 export type OfficeState = 'on' | 'off' | 'error';
@@ -69,6 +73,8 @@ const THREAD_WINDOW_MS = 7 * DAY;          // owner messages in an office thread
 const THREAD_POLL_MS = 72 * 3_600_000;     // polling fallback for threads answered recently
 const THREAD_POLL_MAX = 20;
 const GATEWAY_CATCHUP_SEC = 300;
+const SEEN_DAYS = 30;                       // how long a handled event (kind+id) is remembered
+const MAX_SLOTS_SCAN = 5000;
 const NEEDS_BUTTON = /^needs:([0-9a-f]{24}):(done|dismissed)$/;
 const EMOJI = { seen: '👀', ok: '✅', stop: '🛑', up: '👍', down: '👎' } as const;
 
@@ -99,6 +105,8 @@ export class OfficeService {
   private gateway: OfficeGateway | undefined;
   private readonly gatewayFactory: ((h: GatewayHandlers) => OfficeGateway) | undefined;
   private lastCatchUpAt = 0;
+  private readonly bus: OfficeEvents | undefined;
+  private unsubscribe: (() => void) | undefined;
   private dmChannelId: string | undefined;
   /** Messages from the gateway and from polling are handled one at a time (no duplicate ledger entries). */
   private chain: Promise<unknown> = Promise.resolve();
@@ -121,6 +129,7 @@ export class OfficeService {
     this.writer = deps.writer;
     this.poll = deps.poll ?? true;
     this.gatewayFactory = deps.gateway;
+    this.bus = deps.events;
   }
 
   private get followUps(): boolean { return this.o.gateway; }
@@ -163,12 +172,15 @@ export class OfficeService {
     this.startedAt = this.now();
     this.stopping = false;
     if (this.o.gateway) this.startGateway();
+    this.unsubscribe = this.bus?.on(e => this.onEvent(e));
     if (this.poll) this.timer = setInterval(() => void this.tick().catch(e => this.log.warn({ err: errMsg(e) }, 'office tick failed')), this.o.pollSec * 1000);
   }
 
   /** Cancels running children and waits until their entries are back in the queue (without using an attempt). */
   async stop(): Promise<void> {
     this.stopping = true;
+    this.unsubscribe?.();
+    this.unsubscribe = undefined;
     clearInterval(this.timer);
     await this.gateway?.stop().catch(() => undefined);
     for (const h of this.active) h.cancel();
@@ -219,6 +231,7 @@ export class OfficeService {
     this.ticking = true;
     try {
       this.reloadRoster();
+      await this.runSchedules().catch(e => this.log.warn({ err: errMsg(e) }, 'office schedules failed'));
       if (this.catchUpDue()) {
         for (const ch of this.channelIds()) await this.pollChannel(ch).catch(e => this.log.warn({ err: errMsg(e) }, 'office poll failed'));
         if (this.followUps) await this.pollThreads().catch(e => this.log.warn({ err: errMsg(e) }, 'office thread poll failed'));
@@ -377,7 +390,103 @@ export class OfficeService {
   }
 
   private async react(m: { channelId: string; id: string }, emoji: string): Promise<void> {
+    if (!m.id) return; // scheduled and event runs have no chat message to react to
     try { await this.writer!.react(m.channelId, m.id, emoji); } catch (e) { this.log.warn({ err: errMsg(e) }, 'office reaction failed'); }
+  }
+
+  // ---------- work that starts by itself: schedules and events ----------
+
+  /** The channel an agent's scheduled or event answer goes to: its first configured channel role that exists. */
+  private channelFor(card: AgentCard): string | undefined {
+    for (const role of card.triggers.channels) {
+      const c = this.o.channels.find(x => x.role === role);
+      if (c) return c.id;
+    }
+    return undefined;
+  }
+
+  /** Queues one run started by the clock or by an event. Same ledger, budget, guards and pause switches as a chat run. */
+  private async queueAuto(card: AgentCard, o: {
+    kind: 'schedule' | 'event'; provider: 'schedule' | 'event' | 'webhook'; key: string; ref: string; request: string; payload?: string | undefined; payloadLabel?: string | undefined;
+  }): Promise<boolean> {
+    const channelId = this.channelFor(card);
+    if (!channelId) {
+      await this.audit.append({ agentId: card.id, kind: 'auto_no_channel', actor: 'system', detail: `${o.kind} ${o.ref}: no configured channel for this agent` });
+      return false;
+    }
+    if (await this.ledgerRepo.byMessageId(o.key)) return false;
+    if ((await this.stateRepo.get<{ paused: boolean }>(`agent:${card.id}`))?.paused) {
+      await this.audit.append({ agentId: card.id, kind: 'auto_skipped_paused', actor: 'system', detail: `${o.kind} ${o.ref}: agent is paused` });
+      return false;
+    }
+    const req = this.mask(o.request);
+    const payload = o.payload === undefined ? undefined : this.mask(o.payload);
+    const entry = await this.ledgerRepo.create({
+      agentId: card.id, level: card.level,
+      origin: { provider: o.provider, channelId, messageId: o.key, url: deckRoute('office') },
+      authorId: o.provider, titleMasked: this.mask(titleOf(o.kind === 'event' ? `${o.payloadLabel ?? 'event'}: ${req.text}` : req.text)).text, requestMasked: req.text,
+      status: 'queued', model: card.budget.model, tools: [], denied: [], costUsd: 0, durationMs: 0, turns: 0, outputHash: '', replyIds: [], feedback: null,
+      maskedCount: (req.total ?? 0) + (payload?.total ?? 0), attempts: 0, priority: o.kind === 'event' ? 2 : 3, trigger: { kind: o.kind, ref: o.ref },
+      ...(payload ? { quoted: [{ author: o.payloadLabel ?? 'event', text: payload.text }] } : {}), createdAt: new Date(this.now()),
+    });
+    await this.audit.append({ agentId: card.id, ledgerId: entry._id, kind: 'queued', actor: 'system', detail: `${o.kind}: ${o.ref}` });
+    return true;
+  }
+
+  /**
+   * Cron schedules of the cards, in the team time zone. The first time a schedule is seen it only records "now"
+   * (nothing runs retroactively). After downtime at most ONE catch-up run is queued per schedule: the latest missed slot.
+   */
+  private async runSchedules(): Promise<void> {
+    const now = this.now();
+    const tz = this.cfg.team.tzOffsetMin;
+    let queued = false;
+    for (const card of this.roster.cards) {
+      for (const [i, s] of card.triggers.schedules.entries()) {
+        const key = `cron:${card.id}:${i}`;
+        const st = await this.stateRepo.get<{ cron: string; at: number }>(key);
+        if (!st || st.cron !== s.cron) { await this.stateRepo.set(key, { cron: s.cron, at: now }); continue; }
+        let latest: number | undefined;
+        let missed = 0;
+        for (let slot = nextAfter(s.cron, st.at, tz); slot !== undefined && slot <= now && missed < MAX_SLOTS_SCAN; slot = nextAfter(s.cron, slot, tz)) { latest = slot; missed++; }
+        if (latest === undefined) continue;
+        const ref = `${card.id}:${i}`;
+        const waiting = (await this.ledgerRepo.recent(50, card.id)).some(e => e.status === 'queued' && e.trigger?.kind === 'schedule' && e.trigger.ref === ref);
+        if (waiting) {
+          await this.audit.append({ agentId: card.id, kind: 'schedule_coalesced', actor: 'system', detail: `${ref}: previous run still queued` });
+        } else {
+          if (missed > 1) await this.audit.append({ agentId: card.id, kind: 'schedule_catchup', actor: 'system', detail: `${ref}: ${missed - 1} earlier slot(s) skipped, one catch-up run` });
+          queued = (await this.queueAuto(card, { kind: 'schedule', provider: 'schedule', key: `schedule:${ref}:${latest}`, ref, request: s.request })) || queued;
+        }
+        await this.stateRepo.set(key, { cron: s.cron, at: missed >= MAX_SLOTS_SCAN ? now : latest });
+      }
+    }
+    if (queued) this.drain();
+  }
+
+  /** Deck or webhook event: starts a run for every card trigger that subscribed to it (once per kind+id). */
+  private onEvent(e: DeckEvent): Promise<void> {
+    if (this.state !== 'on' || this.stopping || this.now() - e.at > MAX_AGE_MS) return Promise.resolve();
+    const p = this.chain.then(() => this.handleEvent(e));
+    this.chain = p.catch(() => undefined);
+    return p.catch(err => this.log.warn({ err: errMsg(err) }, 'office event failed'));
+  }
+
+  private async handleEvent(e: DeckEvent): Promise<void> {
+    const matches = this.roster.cards.flatMap(card => card.triggers.events.map((t, i) => ({ card, t, i })).filter(x => eventMatches(x.t.event, e.kind)));
+    if (!matches.length) return;
+    const hash = hashId(`${e.kind}\n${e.id}`);
+    if (await this.stateRepo.wasSeen(hash)) return;
+    const text = renderPayload(e.kind, e.id, e.payload);
+    let queued = false;
+    for (const { card, t, i } of matches) {
+      queued = (await this.queueAuto(card, {
+        kind: 'event', provider: e.kind.startsWith('webhook:') ? 'webhook' : 'event', key: `event:${card.id}:${i}:${hash}`, ref: `${e.kind}:${hash}`,
+        request: t.request, payload: text, payloadLabel: e.kind,
+      })) || queued;
+    }
+    await this.stateRepo.markSeen(hash, new Date(this.now()));
+    if (queued) this.drain();
   }
 
   // ---------- running ----------
@@ -406,7 +515,7 @@ export class OfficeService {
 
   private async process(entry: LedgerEntry): Promise<void> {
     const card = this.roster.cards.find(c => c.id === entry.agentId);
-    const msg = { channelId: entry.origin.channelId, id: entry.origin.messageId };
+    const msg = { channelId: entry.origin.channelId, id: entry.origin.provider === 'discord' ? entry.origin.messageId : '' };
     const endedAt = () => new Date(this.now());
     if (!card) {
       await this.ledgerRepo.update(entry._id, { status: 'failed', error: 'agent not in the roster', endedAt: endedAt() });
@@ -535,7 +644,11 @@ export class OfficeService {
   }
 
   private buildSpec(card: AgentCard, entry: LedgerEntry, quoted: QuotedMessage[]): RunSpec | { error: string } {
-    const { prompt, appendSystemPrompt } = buildOfficePrompt({ card, ownerText: entry.requestMasked, quoted, lang: this.cfg.contentLang });
+    const auto = entry.trigger?.kind === 'schedule' || entry.trigger?.kind === 'event' ? entry.trigger.kind : undefined;
+    const { prompt, appendSystemPrompt } = buildOfficePrompt({
+      card, ownerText: entry.requestMasked, lang: this.cfg.contentLang, trigger: auto,
+      quoted: auto === 'event' ? quoted.map(q => ({ ...q, source: 'deck-event' })) : quoted,
+    });
     const servers = Object.keys(card.tools.mcp);
     let mcpConfig: Record<string, unknown> | undefined;
     if (servers.length) {
@@ -592,9 +705,15 @@ export class OfficeService {
     const replyIds: string[] = [];
     let threadId: string | undefined;
     try {
-      threadId = entry.trigger?.kind === 'followup' && entry.origin.threadId
-        ? entry.origin.threadId
-        : await this.writer!.startThread(msg.channelId, msg.id, entry.titleMasked || card.name);
+      if (entry.trigger?.kind === 'followup' && entry.origin.threadId) {
+        threadId = entry.origin.threadId;
+      } else if (entry.trigger?.kind === 'schedule' || entry.trigger?.kind === 'event') {
+        // Nothing to answer under: a new message in the agent's channel, and the answer goes into its thread (follow-ups continue there).
+        const head = await this.writer!.send(msg.channelId, `**${card.name}** (${entry.trigger.kind}): ${entry.titleMasked || card.role}`.slice(0, 300));
+        threadId = await this.writer!.startThread(msg.channelId, head.id, entry.titleMasked || card.name);
+      } else {
+        threadId = await this.writer!.startThread(msg.channelId, msg.id, entry.titleMasked || card.name);
+      }
       const webhook = this.personaWebhook(card, msg.channelId);
       for (const chunk of chunkForDiscord(text || '(empty answer)')) {
         const sent = webhook
@@ -673,6 +792,7 @@ export class OfficeService {
     this.lastPruneAt = now;
     await this.ledgerRepo.prune(this.o.ledgerDays, now);
     await this.audit.prune(this.o.auditDays, now);
+    await this.stateRepo.pruneSeen(SEEN_DAYS, now);
   }
 
   // ---------- API ----------

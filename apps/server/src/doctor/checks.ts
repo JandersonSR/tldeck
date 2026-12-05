@@ -5,6 +5,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { REPO_ROOT, type Config } from '../config.js';
 import { loadRoster } from '../office/roster.js';
+import type { AgentCard } from '../office/types.js';
 import { parseHeartbeatUrl } from '../ops/heartbeat.js';
 
 export type DoctorState = 'ok' | 'warn' | 'off' | 'error';
@@ -135,10 +136,38 @@ function headlessAuthCheck(cfg: Config, env: Record<string, string | undefined>,
   return { id: 'office-auth', label: 'Office headless auth', state: 'warn', detail: 'no terminal, no CLAUDE_CODE_OAUTH_TOKEN and no saved credentials', hint: 'run `claude setup-token` on a machine with a browser and set CLAUDE_CODE_OAUTH_TOKEN' };
 }
 
+/** Schedules, event triggers and the webhook listener: port/secret consistency and where answers would go. Never prints values. */
+function autoStartChecks(cfg: Config, cards: AgentCard[]): DoctorCheck[] {
+  const o = cfg.office;
+  const out: DoctorCheck[] = [];
+  const schedules = cards.reduce((n, c) => n + c.triggers.schedules.length, 0);
+  const events = cards.flatMap(c => c.triggers.events.map(e => e.event));
+  if (schedules || events.length) {
+    out.push({ id: 'office-auto', label: 'Office schedules and events', state: 'ok', detail: `${schedules} schedule(s), ${events.length} event trigger(s)` });
+    const roles = new Set(o.channels.map(c => c.role));
+    const lost = cards.filter(c => (c.triggers.schedules.length || c.triggers.events.length) && !c.triggers.channels.some(r => roles.has(r))).map(c => c.id);
+    if (lost.length) out.push({ id: 'office-auto-channel', label: 'Office schedule channel', state: 'error', detail: `no channel from OFFICE_CHANNELS for: ${lost.join(', ')}`, hint: 'the answer of a scheduled or event run is posted in the first channel of gatilhos.canais' });
+  }
+  const wantsWebhook = events.some(e => e.startsWith('webhook:'));
+  if (o.webhookPort) {
+    if (o.webhookPort === cfg.port) out.push({ id: 'office-webhook', label: 'Office webhook', state: 'error', detail: 'OFFICE_WEBHOOK_PORT is the same as the deck port', hint: 'choose another port' });
+    else if (!o.webhookSecret) out.push({ id: 'office-webhook', label: 'Office webhook', state: 'error', detail: 'OFFICE_WEBHOOK_PORT is set without OFFICE_WEBHOOK_SECRET: every request is refused', hint: 'set OFFICE_WEBHOOK_SECRET (the HMAC key shared with the sender)' });
+    else if (o.webhookSecret.length < 16) out.push({ id: 'office-webhook', label: 'Office webhook', state: 'warn', detail: 'OFFICE_WEBHOOK_SECRET is shorter than 16 characters', hint: 'use a long random secret' });
+    else if (!wantsWebhook) out.push({ id: 'office-webhook', label: 'Office webhook', state: 'warn', detail: 'listening on 127.0.0.1 but no card subscribes to a webhook:<source> event' });
+    else out.push({ id: 'office-webhook', label: 'Office webhook', state: 'ok', detail: 'listening on 127.0.0.1 with a secret' });
+  } else if (o.webhookSecret) {
+    out.push({ id: 'office-webhook', label: 'Office webhook', state: 'warn', detail: 'OFFICE_WEBHOOK_SECRET is set but OFFICE_WEBHOOK_PORT is not: the listener is off', hint: 'set OFFICE_WEBHOOK_PORT or remove the secret' });
+  } else if (wantsWebhook) {
+    out.push({ id: 'office-webhook', label: 'Office webhook', state: 'warn', detail: 'a card subscribes to a webhook:<source> event but OFFICE_WEBHOOK_PORT is not set', hint: 'set OFFICE_WEBHOOK_PORT and OFFICE_WEBHOOK_SECRET' });
+  }
+  return out;
+}
+
 function officeChecks(cfg: Config, env: Record<string, string | undefined>, opts: DoctorOptions = {}): DoctorCheck[] {
   const o = cfg.office;
   if (!o.enabled) {
     const off: DoctorCheck[] = [{ id: 'office', label: 'Office', state: 'off', detail: 'disabled', hint: 'set OFFICE_ENABLED=1 to turn it on' }];
+    if (o.webhookPort || o.webhookSecret) off.push({ id: 'office-webhook', label: 'Office webhook', state: 'warn', detail: 'OFFICE_WEBHOOK_PORT/OFFICE_WEBHOOK_SECRET are set but the office is off', hint: 'set OFFICE_ENABLED=1 or unset them' });
     if (o.gateway || o.dmApprovals) off.push({ id: 'office-gateway', label: 'Office gateway', state: 'warn', detail: 'OFFICE_GATEWAY/OFFICE_DM_APPROVALS are set but the office is off', hint: 'set OFFICE_ENABLED=1 or unset them' });
     return off;
   }
@@ -166,6 +195,8 @@ function officeChecks(cfg: Config, env: Record<string, string | undefined>, opts
     ? { id: 'office-roster', label: 'Office roster', state: 'ok', detail: `${roster.cards.length} agent(s): ${roster.cards.map(c => c.id).join(', ')}` }
     : { id: 'office-roster', label: 'Office roster', state: 'warn', detail: 'no agents', hint: `copy a card into ${o.agentsDir}` });
   for (const er of roster.errors) out.push({ id: 'office-card', label: 'Office card', state: 'error', detail: er.error });
+
+  out.push(...autoStartChecks(cfg, roster.cards));
 
   const cited = [...new Set(roster.cards.flatMap(c => Object.keys(c.tools.mcp)))];
   if (!fs.existsSync(o.mcpConfigFile)) {

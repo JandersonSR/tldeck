@@ -15,8 +15,14 @@ objetivo_continuo: >
 gatilhos:
   canais: [watch]                   # OFFICE_CHANNELS (watch=<id>)
   mencao: true
-  eventos: [deck.infra.down, deck.infra.degraded, deck.dora.failure, panel.alert]
-  cron: "*/10 * * * *"
+  agenda:
+    - cron: "0 8 * * 1-5"
+      pedido: "Resuma o que ficou vermelho desde ontem e o que mudou (deploys, incidentes)."
+  eventos:
+    - evento: infra_alert
+      pedido: "Faça a primeira análise deste alerta: desde quando, o que mudou, incidentes parecidos."
+    - evento: incident_opened
+      pedido: "Reúna as evidências do incidente recém-aberto."
   silencio: posta só em mudança de estado (vermelho↔verde), nunca "tudo ok"
 
 ferramentas:
