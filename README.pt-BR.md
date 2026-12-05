@@ -55,18 +55,19 @@ Boas ferramentas já cobrem partes disso. Use-as se uma parte é tudo de que voc
 2. [Como funciona](#como-funciona)
 3. [Requisitos](#requisitos)
 4. [Instalação para uso real](#instalação-para-uso-real)
-5. [Conectando suas ferramentas](#conectando-suas-ferramentas)
-6. [Sessões de agentes (hooks)](#sessões-de-agentes-hooks)
-7. [Execuções em segundo plano](#execuções-em-segundo-plano)
-8. [Visão de Staff](#visão-de-staff)
-9. [Infra em tempo real](#infra-em-tempo-real)
-10. [Configuração](#configuração)
-11. [Privacidade e segurança](#privacidade-e-segurança)
-12. [Idioma](#idioma)
-13. [Desenvolvimento](#desenvolvimento)
-14. [Problemas comuns](#problemas-comuns)
-15. [Desinstalação](#desinstalação)
-16. [Como contribuir e roadmap](#como-contribuir-e-roadmap)
+5. [Rodar 24/7](#rodar-247)
+6. [Conectando suas ferramentas](#conectando-suas-ferramentas)
+7. [Sessões de agentes (hooks)](#sessões-de-agentes-hooks)
+8. [Execuções em segundo plano](#execuções-em-segundo-plano)
+9. [Visão de Staff](#visão-de-staff)
+10. [Infra em tempo real](#infra-em-tempo-real)
+11. [Configuração](#configuração)
+12. [Privacidade e segurança](#privacidade-e-segurança)
+13. [Idioma](#idioma)
+14. [Desenvolvimento](#desenvolvimento)
+15. [Problemas comuns](#problemas-comuns)
+16. [Desinstalação](#desinstalação)
+17. [Como contribuir e roadmap](#como-contribuir-e-roadmap)
 
 ---
 
@@ -149,6 +150,11 @@ Os hooks apontam para o caminho absoluto desta pasta. Deixe o projeto num lugar 
 
 Para colocar cards de agentes de exemplo num painel real, rode `npm run demo:sessions` num segundo terminal. Remova com `npm run demo:sessions -- --clear`.
 
+---
+
+## Rodar 24/7
+
+O escritório de agentes só responde no chat enquanto o deck está rodando, então para uso contínuo rode-o numa máquina que fica ligada (um notebook antigo, um mini servidor ou uma VPS pequena). O [`deploy/README.md`](deploy/README.md) cobre a unit do systemd e a imagem Docker (`docker compose -f deploy/docker-compose.yml up -d --build`). Ele também explica como fazer login do escritório sem navegador (`claude setup-token`), o heartbeat para um monitor push (`TLDECK_HEARTBEAT_URL`) e os backups do SQLite (`TLDECK_BACKUP_DIR`). Mantenha o servidor privado: ele escuta só em `127.0.0.1`, então acesse por túnel SSH. Ao receber `SIGTERM`, o escritório devolve o trabalho em andamento para a fila e retoma depois do reinício.
 
 ---
 

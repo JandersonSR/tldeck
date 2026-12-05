@@ -1,8 +1,11 @@
 # Escritório de agentes (agent office)
 
-> Status: **MVP implementado** (nível estagiário, só leitura). Decisões nas [ADR 0029](../adr/0029-agent-office.md)
-> e [ADR 0030](../adr/0030-office-chat-write-path.md). Júnior/pleno, MCP do TLDeck, cron/eventos nas fichas e
-> `OFFICE_PANELS` seguem como plano nas seções abaixo.
+> Status: **MVP implementado** (nível estagiário, só leitura), com fila durável, follow-ups, aprovações por DM,
+> agenda, eventos, webhooks e pool de execuções, e modo 24/7. Decisões nas [ADR 0029](../adr/0029-agent-office.md),
+> [ADR 0030](../adr/0030-office-chat-write-path.md), [ADR 0032](../adr/0032-always-on-server-mode.md),
+> [ADR 0033](../adr/0033-durable-office-queue-and-conversations.md) e
+> [ADR 0034](../adr/0034-schedules-events-webhooks-and-pool.md). Júnior/pleno, MCP do TLDeck e `OFFICE_PANELS`
+> seguem como plano nas seções abaixo.
 
 O escritório transforma os agentes que o TLDeck já roda em segundo plano em "funcionários": cada um tem
 nome, cargo, objetivo contínuo, ferramentas, permissões, orçamento, indicadores e gestor, recebe pedidos
@@ -19,13 +22,13 @@ O escritório é opcional e vem **desligado**. No MVP só o Discord é suportado
 1. **Ficha.** Copie um exemplo de [`agentes/`](agentes/) para a pasta de `OFFICE_AGENTS_DIR` (padrão `office/local/agentes/`, fora do git) e ajuste. O MVP aceita só `nivel: estagiario` e `ferramentas.builtin` dentro de `Read`, `Grep` e `Glob`; outra coisa faz a ficha ser recusada (o motivo aparece em *Office* e no `npm run doctor`). `${VAR}` na ficha só expande variáveis `OFFICE_*`. `credenciais` lista os nomes das variáveis que o agente pode receber: o processo do agente só enxerga essas (mais o básico do sistema), nunca o resto do `.env`.
 2. **MCP.** Se a ficha usa servidores MCP, declare-os em `OFFICE_MCP_CONFIG` (padrão `office/local/mcp.json`, formato `mcpServers` do Claude Code). Só os servidores citados na ficha são repassados ao agente.
 3. **Bot do Discord.** Use o bot privado do TLDeck e dê estas permissões nos canais de `OFFICE_CHANNELS`: *View Channels*, *Read Message History*, *Send Messages*, *Send Messages in Threads*, *Create Public Threads*, *Add Reactions*, e ligue o *Message Content Intent*. Se usar personas, o canal também precisa de webhooks (`OFFICE_PERSONA_WEBHOOKS`).
-4. **Variáveis.** `OFFICE_ENABLED=1`, `OFFICE_CHANNELS=papel=idDoCanal;...` e o dono (`OFFICE_OWNER_CHAT_USER_ID`, ou `DISCORD_MY_USER_ID`). Opcionais: `OFFICE_PERSONA_WEBHOOKS`, `OFFICE_DEBRIEF_INBOX`, `OFFICE_DIGEST_TIMES`, limites de orçamento, `OFFICE_POLL_SEC` (padrão 20 s).
+4. **Variáveis.** `OFFICE_ENABLED=1`, `OFFICE_CHANNELS=papel=idDoCanal;...` e o dono (`OFFICE_OWNER_CHAT_USER_ID`, ou `DISCORD_MY_USER_ID`). Opcionais: `OFFICE_PERSONA_WEBHOOKS`, `OFFICE_DEBRIEF_INBOX`, `OFFICE_DIGEST_TIMES`, limites de orçamento, `OFFICE_POLL_SEC` (padrão 20 s). Lista completa em [Configuração](#configuração-e-o-que-fica-fora-do-git).
 5. **Conferir.** `npm run doctor` (e `npm run doctor -- --online` para validar os tokens) mostra o que falta, sem imprimir valores.
 6. **Subir o TLDeck.** O primeiro ciclo roda `OFFICE_POLL_SEC` segundos depois de iniciar e só olha mensagens novas (de até 24 h, a partir de quando o deck subiu).
 
 ### Como se comporta
 
-- **Só o dono comanda.** Mensagem de qualquer outra pessoa é ignorada. Mensagens dentro de threads não viram comando no MVP; o dono escreve no canal.
+- **Só o dono comanda.** Mensagem de qualquer outra pessoa é ignorada. Fora de thread, o dono escreve no canal; dentro de uma thread que o escritório criou, a mensagem vira follow-up (ver [Follow-ups](#follow-ups-e-aprovações-por-dm)).
 - **Quem responde.** Mencione o bot e a ficha do papel do canal responde; o token `agent:<id>` escolhe a ficha e dispensa a menção. Uma ficha com `gatilhos.mencao: false` responde sem menção. Mais de uma candidata: 🛑, sem rodar. Agente pausado em *Office* também recebe 🛑.
 - **Reação e resposta.** 👀 pegou, resposta numa thread do pedido e ✅. Reply/citação do dono entra no prompt dentro de um envelope `untrusted`.
 - **Injection detectada** no texto do dono ou no citado: o agente **não roda**, 🛑 e um item em *Needs you*.
@@ -34,6 +37,68 @@ O escritório é opcional e vem **desligado**. No MVP só o Discord é suportado
 - **Feedback.** 👍/👎 do dono na resposta do agente (até 72 h) vira precisão por agente.
 - **Digest** nos horários de `OFFICE_DIGEST_TIMES`; sem nada em aberto, não manda nada.
 - **Nenhum merge, nunca.** O escritório não tem caminho de merge nem de deploy.
+
+### Rodar 24/7
+
+Para o escritório responder a qualquer hora, rode o TLDeck numa máquina que fica ligada (Docker ou systemd). O passo
+a passo está em [`deploy/README.md`](../../deploy/README.md): token de longa duração (`CLAUDE_CODE_OAUTH_TOKEN`, de
+`claude setup-token`) para máquina sem navegador, heartbeat, backups do SQLite e reinício automático. Ao receber
+SIGTERM, o escritório devolve o trabalho em andamento para a fila, sem gastar tentativa, e retoma depois do reinício.
+
+### Fila, retries e pausa
+
+- **Fila durável.** Cada pedido vira uma entrada no ledger com prioridade: 0 pedido do dono, 1 follow-up, 2 evento,
+  3 agenda. Uma entrada só é iniciada por um processo (claim atômico).
+- **Retries.** Falha transitória (CLI que não iniciou, erro de rede, primeiro timeout) volta para a fila após 1, 5 e
+  15 min, até `OFFICE_MAX_ATTEMPTS` (padrão 3). Entrada que estava rodando quando o deck caiu volta para a fila ao
+  subir, com uma tentativa a mais.
+- **Limite de uso.** Mensagem de *usage limit*, *rate limit* ou 429 pausa a fila até o horário informado (ou 30 min,
+  sem horário). A entrada volta sem gastar tentativa, e o dono recebe um item *Needs you* por janela.
+- **Pausa geral.** `!office pause`, `!office resume` e `!office status` num canal do escritório (só o dono), ou o
+  botão *Pause all* / *Resume all* da faixa da fila (com confirmação), ou `POST /api/office/pause-all` com
+  `{"paused": true|false}`. Com a pausa, o escritório continua recebendo e enfileirando, mas não roda nada.
+- **Pool.** `OFFICE_CONCURRENCY` (1 a 20, padrão 1) define quantas execuções rodam ao mesmo tempo. Um agente roda uma
+  vez por vez. Agentes com uma área em comum (`areas` na ficha) nunca rodam juntos.
+- **Faixa da fila.** Contagens por estado, execuções em andamento, o botão de pausa e o selo "limite até HH:MM".
+- **Teto diário.** `OFFICE_MAX_RUNS_DAY` limita as execuções de todos os agentes somadas.
+
+### Agenda, eventos e áreas (fichas)
+
+Na ficha, `gatilhos` aceita agenda e eventos. Os dois exigem pelo menos um canal em `gatilhos.canais`, onde a
+resposta é publicada. Os pedidos automáticos seguem o mesmo orçamento, guardas e pausas de um pedido no chat.
+
+```yaml
+gatilhos:
+  canais: [suporte]
+  mencao: true
+  agenda:                    # cron de 5 campos, no fuso do time (TEAM_TZ_OFFSET_MIN)
+    - cron: "0 9 * * 1-5"
+      pedido: "Resuma o que ficou aberto ontem."
+  eventos:
+    - evento: pr_merged      # pr_merged, deploy_done, incident_opened, infra_alert, webhook:<origem>
+      pedido: "Atualize o mapa da feature afetada."
+areas: [app]                 # agentes com áreas em comum não rodam ao mesmo tempo
+```
+
+- **Agenda.** Aceita listas (`1,3`), intervalos (`1-5`) e passos (`*/15`). Não aceita nomes (`MON`). Depois de um
+  tempo parado, roda uma única vez (o horário mais recente perdido); os anteriores são registrados na auditoria.
+- **Eventos.** `pr_merged`, `deploy_done`, `incident_opened` e `infra_alert` vêm do próprio deck. Já
+  `webhook:<origem>` (e `webhook:<origem>:<evento>`) vem do listener de webhooks, que fica só em `127.0.0.1`. Ele
+  exige `OFFICE_WEBHOOK_PORT` e `OFFICE_WEBHOOK_SECRET`, e cada requisição precisa da assinatura
+  `X-Hub-Signature-256` (HMAC-SHA256 do corpo, com o segredo). Sem segredo, toda requisição é recusada. Para receber
+  chamadas de fora, exponha a porta por um túnel seu; o deck não abre endereço público.
+
+### Follow-ups e aprovações por DM
+
+Com `OFFICE_GATEWAY=1`, o escritório recebe mensagens e cliques pelo gateway do Discord, e o polling passa a ser só
+uma revisão periódica. Com o gateway ligado:
+
+- **Follow-up.** Mensagem do dono numa thread que o escritório criou (últimos 7 dias) continua a mesma sessão do
+  agente (`--resume`), e a resposta sai na mesma thread.
+- **Aprovações por DM.** Com `OFFICE_DM_APPROVALS=1`, cada item de *Needs you* chega numa DM do dono com os botões
+  *Done* e *Dismiss*. Só o dono consegue resolver; outras pessoas recebem uma resposta privada de "não permitido".
+
+Ambos exigem `OFFICE_GATEWAY=1`. O `npm run doctor` avisa quando a DM está ligada sem o gateway.
 
 ## Princípios (decisões)
 
@@ -60,8 +125,10 @@ O escritório é opcional e vem **desligado**. No MVP só o Discord é suportado
 | Estado `needs_you` + alert hub | `apps/web`, `notify/` | Coluna de decisões do dono |
 | Leitura de chat (Discord/Slack), GitHub, trackers e infra (só leitura) | `sources/`, `infra/` | Contexto para os agentes |
 
-**Já feito no MVP:** escrita no chat (ADR 0030), roster de fichas, ledger/auditoria, orçamento por agente,
-Needs you e digest. **O que falta:** níveis júnior/pleno, botão "Autorizar merge", servidor MCP do próprio TLDeck.
+**Já feito:** escrita no chat (ADR 0030), roster de fichas, ledger/auditoria, orçamento por agente,
+Needs you e digest; fila durável com retries, pausa e pool (ADR 0033 e 0034); follow-ups e aprovações por DM;
+agenda, eventos e webhooks nas fichas; modo 24/7 (ADR 0032). **O que falta:** níveis júnior/pleno, botão "Autorizar
+merge", servidor MCP do próprio TLDeck, `OFFICE_PANELS`.
 
 ## Arquitetura
 
@@ -130,7 +197,8 @@ Valores `${VAR}` são lidos do `.env`.
 | `id`, `nome`, `cargo`, `persona` | adaptador de chat |
 | `gestor` (o dono, P1), `nivel` | roteador, política |
 | `objetivo_continuo`, `indicadores`, `promocao` | prompt, ledger, supervisor |
-| `gatilhos` (canais, menção, cron, eventos) | roteador |
+| `gatilhos` (canais, menção, agenda, eventos) | roteador, agendador, eventos |
+| `areas` | pool (uma execução por área) |
 | `ferramentas.builtin`, `ferramentas.mcp.<servidor>.allow/deny` | `--tools`, `--strict-mcp-config`, `--allowedTools` |
 | `permissoes.escrita`, `propor`, `proibido` | política do nível |
 | `credenciais` (só nomes de variáveis) | ambiente do processo do agente |
@@ -178,7 +246,7 @@ banco são ignorados pelo git.
 |---|---|---|
 | **0–30: MVP, 2 agentes, só leitura** (suporte técnico + sentinela) | ADR de escrita no chat; `office/` com roster, roteador, gateway (thread, reações, 👍/👎), ledger e auditoria; MCP do TLDeck só leitura; wrapper MCP de painel (só GET); conjunto fixo de avaliação por agente | Precisão ≥ 80%, primeira análise do sentinela < 5 min, 0 vazamentos, dentro do orçamento |
 | **31–60: júnior** (revisor + cartógrafo) | Revisor ligado ao chat (review PENDING); cartógrafo agregando debriefs em PR draft; CI de validação na base de conhecimento; precisão/recall por agente na UI | Critérios de promoção acima |
-| **61–90: supervisor + secretário** | Digest determinístico; secretário (transcrição → relatório → rascunho de issues), se houver fonte de transcrição; botão "Autorizar merge" com SHA | Primeira avaliação júnior → pleno |
+| **61–90: supervisor + secretário** | Secretário (transcrição → relatório → rascunho de issues), se houver fonte de transcrição; botão "Autorizar merge" com SHA | Primeira avaliação júnior → pleno |
 
 ## Riscos e mitigações
 
@@ -190,6 +258,15 @@ banco são ignorados pelo git.
 
 ## Configuração e o que fica fora do git
 
-- **Variáveis** (todas no bloco *Agent office* do [`.env.example`](../../.env.example)): `OFFICE_ENABLED`, `OFFICE_OWNER_CHAT_USER_ID`, `OFFICE_AGENTS_DIR`, `OFFICE_MCP_CONFIG`, `OFFICE_CHANNELS`, `OFFICE_PERSONA_WEBHOOKS`, `OFFICE_DEBRIEF_INBOX`, `OFFICE_DIGEST_TIMES`, `OFFICE_MAX_RUNS_PER_AGENT_DAY`, `OFFICE_MAX_USD_PER_AGENT_MONTH`, `OFFICE_ENGINE`, `OFFICE_LEDGER_DAYS`, `OFFICE_AUDIT_DAYS`, `OFFICE_PANELS`.
+- **Variáveis** (todas no bloco *Agent office* e no bloco *Always-on* do [`.env.example`](../../.env.example)):
+  - Escritório: `OFFICE_ENABLED`, `OFFICE_OWNER_CHAT_USER_ID`, `OFFICE_AGENTS_DIR`, `OFFICE_MCP_CONFIG`, `OFFICE_CHANNELS`,
+    `OFFICE_PERSONA_WEBHOOKS`, `OFFICE_DEBRIEF_INBOX`, `OFFICE_DIGEST_TIMES`, `OFFICE_MAX_RUNS_PER_AGENT_DAY`,
+    `OFFICE_MAX_USD_PER_AGENT_MONTH`, `OFFICE_ENGINE`, `OFFICE_LEDGER_DAYS`, `OFFICE_AUDIT_DAYS`, `OFFICE_POLL_SEC`.
+  - Fila e pool: `OFFICE_MAX_ATTEMPTS` (padrão 3), `OFFICE_CONCURRENCY` (padrão 1), `OFFICE_MAX_RUNS_DAY` (sem padrão).
+  - Conversas e webhooks: `OFFICE_GATEWAY`, `OFFICE_DM_APPROVALS` (ambos `1` para ligar), `OFFICE_WEBHOOK_PORT`,
+    `OFFICE_WEBHOOK_SECRET`.
+  - 24/7: `CLAUDE_CODE_OAUTH_TOKEN`, `TLDECK_HEARTBEAT_URL`, `TLDECK_HEARTBEAT_SEC` (padrão 60),
+    `TLDECK_BACKUP_DIR`, `TLDECK_BACKUP_HOURS` (padrão 6), `TLDECK_BACKUP_KEEP` (padrão 14).
+  - `OFFICE_PANELS` ainda não tem efeito.
 - **Ignorado pelo git** (`.gitignore`): `.env`/`.env.*`, bancos locais (`*.sqlite`, `*.sqlite3`, `*.db` e arquivos de journal/WAL), `office/local/` (fichas reais e `mcp.json`), `.office/` e `docs/agent-office/private/` (análises específicas de quem usa).
 - **Regra:** nomes de empresa, clientes, sistemas internos, canais, URLs e credenciais nunca entram em arquivo versionado; vão para o `.env` ou para as pastas locais acima.
