@@ -6,7 +6,7 @@ import { buildOfficePrompt, OFFICE_RULES } from './prompt.js';
 import type { AgentCard } from './types.js';
 
 const card: AgentCard = {
-  id: 'nina', name: 'Nina', role: 'Support', persona: {}, level: 'intern', goal: 'Answer', triggers: { channels: [], mention: true, schedules: [], events: [] },
+  id: 'nina', name: 'Nina', role: 'Support', persona: {}, level: 'intern', goal: 'Answer', areas: [], triggers: { channels: [], mention: true, schedules: [], events: [] },
   tools: { builtin: [], mcp: {} }, permissions: { write: [], propose: [], forbidden: [] }, credentials: [],
   budget: { model: 'sonnet', timeoutMin: 5 }, data: { allowedLinks: ['example.com'] }, andon: [], prompt: 'Card body here.', file: 'nina.md',
 };

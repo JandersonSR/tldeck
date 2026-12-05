@@ -1007,6 +1007,17 @@ export const PT: Record<string, string> = {
   'No agent card loaded.': 'Nenhuma ficha de agente carregada.',
   'Ledger': 'Registro',
   'No runs yet.': 'Nenhuma execução ainda.',
+  '{n} queued': '{n} na fila',
+  'All paused': 'Tudo pausado',
+  'limit until {time}': 'limite até {time}',
+  'Pause all': 'Pausar tudo',
+  'Resume all': 'Retomar tudo',
+  'Pause the whole office?': 'Pausar o escritório inteiro?',
+  'Resume the whole office?': 'Retomar o escritório inteiro?',
+  'No new run starts for any agent. Runs already in progress finish, and requests keep queueing.': 'Nenhuma execução nova começa para nenhum agente. As que já estão em andamento terminam e os pedidos continuam entrando na fila.',
+  'Queued requests start running again, within each agent budget.': 'Os pedidos na fila voltam a rodar, dentro do orçamento de cada agente.',
+  'Office paused': 'Escritório pausado',
+  'Office resumed': 'Escritório retomado',
 };
 
 // Fixed error messages the server returns (in English). The screen shows them in Portuguese when that is the

@@ -6,6 +6,7 @@ import type { OfficeService } from '../office/service.js';
 export async function officeRoutes(app: FastifyInstance, opts: { office: OfficeService }): Promise<void> {
   const { office } = opts;
   app.get('/api/office/status', async () => office.status());
+  app.get('/api/office/queue', async () => office.queue());
   app.get('/api/office/agents', async () => office.agents());
   app.get('/api/office/ledger', async (req) => {
     const q = z.object({ limit: z.coerce.number().int().min(1).max(500).default(100), agentId: z.string().min(1).max(100).optional() }).parse(req.query);

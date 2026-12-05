@@ -102,6 +102,16 @@ describe('roster', () => {
     expect(plain.ok && plain.card.triggers).toEqual({ channels: ['support'], mention: true, schedules: [], events: [] });
   });
 
+  it('areas: optional list of names, lowercased and deduplicated; invalid names are rejected', () => {
+    const none = parseCard(MIN(), 'a.md', {});
+    expect(none.ok && none.card.areas).toEqual([]);
+    const ok = parseCard(MIN('areas: [Billing, docs_1, billing]'), 'a.md', {});
+    expect(ok.ok && ok.card.areas).toEqual(['billing', 'docs_1']);
+    const bad = parseCard(MIN('areas: ["a b"]'), 'a.md', {});
+    expect(!bad.ok && bad.error).toMatch(/a\.md: areas\.0/);
+    expect(parseCard(MIN('areas: billing'), 'a.md', {}).ok).toBe(false);
+  });
+
   it('invalid cron, unknown event kinds and missing channels make the card invalid with a clear error', () => {
     const bad = (g: string) => { const r = parseCard(MIN(`gatilhos:\n${g}`), 'a.md', {}); return r.ok ? '' : r.error; };
     expect(bad('  canais: [s]\n  agenda:\n    - cron: "61 9 * * *"\n      pedido: x')).toMatch(/a\.md: gatilhos\.agenda\.0\.cron: invalid cron "61 9 \* \* \*": minute out of range/);

@@ -160,6 +160,7 @@ const EnvSchema = z.object({
   OFFICE_AUDIT_DAYS: intWithDefault(180, 30, 3650),
   OFFICE_POLL_SEC: intWithDefault(20, 10, 600),
   OFFICE_MAX_ATTEMPTS: intWithDefault(3, 1, 10),
+  OFFICE_CONCURRENCY: intWithDefault(1, 1, 20),
   OFFICE_GATEWAY: optStr,
   OFFICE_DM_APPROVALS: optStr,
   OFFICE_MAX_RUNS_DAY: z.preprocess(empty, z.coerce.number().int().min(1).max(10000).optional()),
@@ -259,6 +260,8 @@ export interface Config {
     engine: 'session' | 'api'; ledgerDays: number; auditDays: number; pollSec: number;
     /** Runs interrupted or failing for transient reasons are retried up to this many attempts. */
     maxAttempts: number;
+    /** Runs in flight at once (worker pool); 1 keeps the sequential behavior. */
+    concurrency: number;
     /** Daily cap of runs across all agents (on top of the per-agent budget). */
     maxRunsDay?: number | undefined;
     /** Discord Gateway (WebSocket) for instant messages; polling stays as catch-up. Also enables thread follow-ups. */
@@ -412,6 +415,7 @@ function parseConfigRaw(env: NodeJS.ProcessEnv): Config {
       auditDays: e.OFFICE_AUDIT_DAYS,
       pollSec: e.OFFICE_POLL_SEC,
       maxAttempts: e.OFFICE_MAX_ATTEMPTS,
+      concurrency: e.OFFICE_CONCURRENCY,
       maxRunsDay: e.OFFICE_MAX_RUNS_DAY,
       gateway: /^(1|true|yes)$/i.test(e.OFFICE_GATEWAY ?? ''),
       dmApprovals: /^(1|true|yes)$/i.test(e.OFFICE_DM_APPROVALS ?? ''),

@@ -13,6 +13,8 @@ export interface AgentCard {
   persona: { avatar?: string | undefined; tone?: string | undefined };
   level: AgentLevel;
   goal: string;
+  /** Work areas (e.g. `billing`): agents sharing one never run at the same time. Empty = no lock. */
+  areas: string[];
   triggers: {
     channels: string[]; mention: boolean;
     /** Cron schedules (team time zone); each run asks `request`. Off when empty. */

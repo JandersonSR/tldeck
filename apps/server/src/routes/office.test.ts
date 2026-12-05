@@ -35,6 +35,16 @@ describe('office routes', () => {
     expect((await app.inject({ method: 'GET', url: '/api/office/needs-you', headers: H })).json()).toEqual({ items: [] });
   });
 
+  it('queue: zeros and no pause while the office is off', async () => {
+    const r = await app.inject({ method: 'GET', url: '/api/office/queue', headers: H });
+    expect(r.statusCode).toBe(200);
+    expect(r.json()).toEqual({ counts: { queued: 0, running: 0, answered: 0, andon: 0, failed: 0, refused: 0 }, running: [], pausedAll: false, concurrency: 1 });
+  });
+
+  it('403 on pause-all without X-Agent-Board', async () => {
+    expect((await app.inject({ method: 'POST', url: '/api/office/pause-all', headers: { ...H, 'content-type': 'application/json' }, payload: { paused: true } })).statusCode).toBe(403);
+  });
+
   it('403 on POST without X-Agent-Board', async () => {
     const r = await app.inject({ method: 'POST', url: '/api/office/agents/nina/pause', headers: { ...H, 'content-type': 'application/json' }, payload: { paused: true } });
     expect(r.statusCode).toBe(403);

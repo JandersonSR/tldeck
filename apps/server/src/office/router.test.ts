@@ -4,7 +4,7 @@ import type { AgentCard } from './types.js';
 
 const card = (id: string, channels: string[], mention = true): AgentCard => ({
   id, name: id, role: 'r', persona: {}, level: 'intern', goal: 'g',
-  triggers: { channels, mention, schedules: [], events: [] }, tools: { builtin: [], mcp: {} },
+  areas: [], triggers: { channels, mention, schedules: [], events: [] }, tools: { builtin: [], mcp: {} },
   permissions: { write: [], propose: [], forbidden: [] }, credentials: [],
   budget: { model: 'sonnet', timeoutMin: 5 }, data: { allowedLinks: [] }, andon: [], prompt: '', file: `${id}.md`,
 });

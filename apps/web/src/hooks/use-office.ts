@@ -29,6 +29,28 @@ export interface NeedItem {
   status: 'open' | 'done' | 'dismissed'; resolution?: string; createdAt: string; resolvedAt?: string;
 }
 
+export interface OfficeQueue {
+  counts: Record<LedgerStatus, number>;
+  running: Array<{ agentId: string; title: string; startedAt?: string }>;
+  pausedAll: boolean;
+  /** Epoch ms until which a usage limit blocks new runs. */
+  resumeAt?: number;
+  concurrency: number;
+}
+
+export const useOfficeQueue = () => useQuery({
+  queryKey: ['office', 'queue'], queryFn: () => api.get<OfficeQueue>('/api/office/queue'), refetchInterval: 10_000,
+});
+
+export function usePauseAll() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (paused: boolean) => api.post<unknown>('/api/office/pause-all', { paused }),
+    onSuccess: (_d, paused) => { void qc.invalidateQueries({ queryKey: ['office'] }); toast.success(paused ? t('Office paused') : t('Office resumed')); },
+    onError: e => toast.error((e as Error).message),
+  });
+}
+
 export const useOfficeAgents = () => useQuery({
   queryKey: ['office', 'agents'], queryFn: () => api.get<OfficeAgents>('/api/office/agents'), refetchInterval: 30_000,
 });

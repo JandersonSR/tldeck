@@ -52,6 +52,7 @@ const CardSchema = z.object({
   cargo: z.string().trim().min(1),
   nivel: z.string(),
   objetivo_continuo: z.string().trim().min(1),
+  areas: z.array(z.string().trim().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/, 'an area is letters, digits, hyphens or underscores (max 40)')).max(20).nullish().transform(v => [...new Set((v ?? []).map(a => a.toLowerCase()))]),
   persona: z.object({ avatar: z.string().nullish(), tom: z.string().nullish() }).nullish(),
   gatilhos: z.object({
     canais: nameList,
@@ -134,6 +135,7 @@ export function parseCard(raw: string, file: string, env: Env = {}): ParseCardRe
         persona: { avatar: d.persona?.avatar ?? undefined, tone: d.persona?.tom ?? undefined },
         level: 'intern',
         goal: d.objetivo_continuo,
+        areas: d.areas,
         triggers: { channels: d.gatilhos?.canais ?? [], mention: d.gatilhos?.mencao ?? true, schedules, events },
         tools: { builtin, mcp },
         permissions: { write: d.permissoes?.escrita ?? [], propose: d.permissoes?.propor ?? [], forbidden: d.permissoes?.proibido ?? [] },

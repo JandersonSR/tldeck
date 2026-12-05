@@ -1,5 +1,5 @@
-// Office service: polls the owner's chat channels, routes messages to agents (cards), runs them one at a time
-// from a durable queue (retries, leases, usage-limit pause, kill switch) with budget and prompt-injection guards,
+// Office service: polls the owner's chat channels, routes messages to agents (cards), runs them in a small worker pool
+// (OFFICE_CONCURRENCY, default 1) from a durable queue (retries, leases, usage-limit pause, kill switch) with budget and prompt-injection guards,
 // answers in a thread and keeps the ledger and "needs you" items.
 // Only the owner commands the office. Chat content is never posted outside the allowed channels and threads.
 import { createHash } from 'node:crypto';
@@ -60,6 +60,15 @@ export interface AgentView {
   andonRate: number | null; lastRunAt?: string;
 }
 
+export interface QueueView {
+  counts: Record<LedgerEntry['status'], number>;
+  running: Array<{ agentId: string; title: string; startedAt?: string }>;
+  pausedAll: boolean;
+  /** Epoch ms until which a usage limit blocks new runs. */
+  resumeAt?: number;
+  concurrency: number;
+}
+
 export interface OfficeAgents { enabled: boolean; state: OfficeState; reason?: string; agents: AgentView[]; errors: Array<{ file?: string; error: string }> }
 
 const DAY = 86_400_000;
@@ -96,7 +105,10 @@ export class OfficeService {
   private startedAt = 0;
   private timer: NodeJS.Timeout | undefined;
   private ticking = false;
-  private draining: Promise<void> | undefined;
+  private pumping: Promise<void> | undefined;
+  private pumpAgain = false;
+  /** Runs in flight by entry id (the pool). */
+  private readonly workers = new Map<string, { agentId: string; areas: string[]; promise: Promise<void> }>();
   private lastFeedbackAt = 0;
   private lastPruneAt = 0;
   private readonly active = new Set<RunHandle>();
@@ -219,9 +231,13 @@ export class OfficeService {
     this.roster = loadRoster(this.o.agentsDir, process.env);
   }
 
-  /** Resolves when the queue of runs is empty (tests and shutdown). */
+  /** Resolves when the pool is quiet: nothing being picked and every worker finished (tests and shutdown). */
   async idle(): Promise<void> {
-    while (this.draining) await this.draining;
+    for (;;) {
+      if (this.pumping) await this.pumping;
+      else if (this.workers.size) await Promise.allSettled([...this.workers.values()].map(w => w.promise));
+      else return;
+    }
   }
 
   // ---------- polling ----------
@@ -499,27 +515,74 @@ export class OfficeService {
     return undefined;
   }
 
+  /** Starts the pool: fills free worker slots (serialized; a pump requested meanwhile runs once more). */
   private drain(): void {
-    if (this.draining) return;
-    this.draining = (async () => {
-      while (!this.stopping && !(await this.gate())) {
-        const next = (await this.ledgerRepo.queued(this.now()))[0];
-        if (!next) break;
-        await this.process(next).catch(async e => {
-          this.log.error({ err: errMsg(e) }, 'office run crashed');
-          await this.ledgerRepo.update(next._id, { status: 'failed', error: errMsg(e), endedAt: new Date(this.now()) }, ['leaseUntil']).catch(() => undefined);
-        });
-      }
-    })().finally(() => { this.draining = undefined; });
+    if (this.pumping) { this.pumpAgain = true; return; }
+    this.pumping = (async () => {
+      do {
+        this.pumpAgain = false;
+        await this.fill().catch(e => this.log.error({ err: errMsg(e) }, 'office pool failed'));
+      } while (this.pumpAgain && !this.stopping);
+    })().finally(() => { this.pumping = undefined; });
   }
 
-  private async process(entry: LedgerEntry): Promise<void> {
-    const card = this.roster.cards.find(c => c.id === entry.agentId);
+  /**
+   * One entry may start when its agent has no run in flight and no running agent shares one of its areas.
+   * Walks the queue in priority/age order, so a blocked entry never holds back the ones behind it.
+   */
+  private canStart(card: AgentCard | undefined): boolean {
+    if (!card) return true; // not in the roster: it fails right away, nothing to lock
+    for (const w of this.workers.values()) {
+      if (w.agentId === card.id) return false;
+      if (w.areas.some(a => card.areas.includes(a))) return false;
+    }
+    return true;
+  }
+
+  private async fill(): Promise<void> {
+    while (!this.stopping && this.workers.size < this.o.concurrency && !(await this.gate())) {
+      let started = false;
+      for (const entry of await this.ledgerRepo.queued(this.now())) {
+        const card = this.roster.cards.find(c => c.id === entry.agentId);
+        if (!this.canStart(card)) continue;
+        // Serialized here, before the claim: budget caps count the runs already in flight, and a refusal never needs a worker.
+        const ready = await this.preflight(entry, card).catch(async e => {
+          this.log.error({ err: errMsg(e) }, 'office run crashed');
+          await this.ledgerRepo.update(entry._id, { status: 'failed', error: errMsg(e), endedAt: new Date(this.now()) }, ['leaseUntil']).catch(() => undefined);
+          return undefined;
+        });
+        if (!ready) { started = true; break; } // handled (refused or failed): look at the queue again
+        const nowMs = this.now();
+        const claimed = await this.ledgerRepo.claim(entry._id, new Date(nowMs), new Date(nowMs + LEASE_MS));
+        if (!claimed) { started = true; break; } // somebody else took it
+        this.startWorker(claimed, ready.card, ready.resumeSessionId);
+        started = true;
+        break;
+      }
+      if (!started) break;
+    }
+  }
+
+  private startWorker(entry: LedgerEntry, card: AgentCard, resumeSessionId: string | undefined): void {
     const msg = { channelId: entry.origin.channelId, id: entry.origin.provider === 'discord' ? entry.origin.messageId : '' };
-    const endedAt = () => new Date(this.now());
+    const promise: Promise<void> = this.runClaimed(entry, card, msg, resumeSessionId)
+      .catch(async e => {
+        this.log.error({ err: errMsg(e) }, 'office run crashed');
+        await this.ledgerRepo.update(entry._id, { status: 'failed', error: errMsg(e), endedAt: new Date(this.now()) }, ['leaseUntil']).catch(() => undefined);
+      })
+      .finally(() => { this.workers.delete(entry._id); this.drain(); });
+    this.workers.set(entry._id, { agentId: card.id, areas: card.areas, promise });
+  }
+
+  /**
+   * Checks before a run: budget, prompt injection and the session of a follow-up. Returns what the run needs,
+   * or undefined when the entry was already settled (refused or failed).
+   */
+  private async preflight(entry: LedgerEntry, card: AgentCard | undefined): Promise<{ card: AgentCard; resumeSessionId: string | undefined } | undefined> {
+    const msg = { channelId: entry.origin.channelId, id: entry.origin.provider === 'discord' ? entry.origin.messageId : '' };
     if (!card) {
-      await this.ledgerRepo.update(entry._id, { status: 'failed', error: 'agent not in the roster', endedAt: endedAt() });
-      return;
+      await this.ledgerRepo.update(entry._id, { status: 'failed', error: 'agent not in the roster', endedAt: new Date(this.now()) });
+      return undefined;
     }
 
     // 1. budget
@@ -530,13 +593,13 @@ export class OfficeService {
     const over = agentBudgetReason({ agentId: card.id, runsToday: today.runs, maxRunsDay: b.maxRunsDay, usdMonth: month.costUsd, maxUsdMonth: b.maxUsdMonth });
     if (over) {
       await this.refuse(entry, msg, 'budget', 'budget', over);
-      return;
+      return undefined;
     }
     if (this.o.maxRunsDay !== undefined) {
       const all = await this.ledgerRepo.runsSince(startOfLocalDay(nowMs, this.cfg.team.tzOffsetMin));
       if (all >= this.o.maxRunsDay) {
         await this.refuse(entry, msg, 'budget', 'budget', `office daily limit reached (${all}/${this.o.maxRunsDay} runs)`);
-        return;
+        return undefined;
       }
     }
 
@@ -545,23 +608,29 @@ export class OfficeService {
     const flagged = detectInjection([entry.requestMasked, ...quoted.map(q => q.text)].join('\n'));
     if (flagged.flagged) {
       await this.refuse(entry, msg, 'injection', 'andon', `possible prompt injection (${flagged.rules.join(', ')})`);
-      return;
+      return undefined;
     }
 
-    // 2b. follow-up: the parent's session (known only after the parent ran)
+    // 3. follow-up: the parent's session (known only after the parent ran)
     let resumeSessionId = entry.resumeSessionId;
     if (entry.trigger?.kind === 'followup' && !resumeSessionId) {
       resumeSessionId = entry.parentId ? (await this.ledgerRepo.get(entry.parentId))?.sessionId : undefined;
       if (!resumeSessionId) {
         await this.fail(entry, msg, 'the session of the original answer is not available');
-        return;
+        return undefined;
       }
       await this.ledgerRepo.update(entry._id, { resumeSessionId });
     }
+    return { card, resumeSessionId };
+  }
 
-    // 3. run
-    await this.ledgerRepo.update(entry._id, { status: 'running', startedAt: new Date(nowMs), leaseUntil: new Date(nowMs + LEASE_MS) });
-    const spec = this.buildSpec(card, { ...entry, ...(resumeSessionId ? { resumeSessionId } : {}) }, quoted);
+  /** Runs an entry already claimed (status running, lease set); the lease is renewed while it runs. */
+  private async runClaimed(entry: LedgerEntry, card: AgentCard, msg: { channelId: string; id: string }, resumeSessionId: string | undefined): Promise<void> {
+    if (this.stopping) { // claimed just as the server was stopping: nothing started, give it back
+      await this.requeue(entry, { delayMs: 0, countAttempt: false, why: 'stopped with the server' });
+      return;
+    }
+    const spec = this.buildSpec(card, { ...entry, ...(resumeSessionId ? { resumeSessionId } : {}) }, entry.quoted ?? []);
     if ('error' in spec) {
       await this.fail(entry, msg, spec.error);
       return;
@@ -584,6 +653,7 @@ export class OfficeService {
       if (e.type === 'denied') denied.add(e.name);
     });
     this.active.add(handle);
+    if (this.stopping) handle.cancel(); // stop() already went through the running children
     const result = await handle.promise.finally(() => this.active.delete(handle));
     const meta = {
       tools: [...used], denied: [...denied], costUsd: result.usage?.costUsd ?? 0, durationMs: result.usage?.durationMs ?? 0,
@@ -849,6 +919,21 @@ export class OfficeService {
       queued: await this.ledgerRepo.countByStatus('queued'), running: await this.ledgerRepo.countByStatus('running'),
       pausedAll: !!(await this.stateRepo.get<{ paused: boolean }>('office:pausedAll'))?.paused,
       ...(lim && lim.at > this.now() ? { resumeAt: lim.at } : {}),
+    };
+  }
+
+  /** The queue strip: counts by status, what is running now, the kill switch and the usage-limit window. */
+  async queue(): Promise<QueueView> {
+    const empty = { queued: 0, running: 0, answered: 0, andon: 0, failed: 0, refused: 0 };
+    if (this.state !== 'on') return { counts: empty, running: [], pausedAll: false, concurrency: this.o.concurrency };
+    const lim = await this.stateRepo.get<{ at: number }>('office:resumeAt');
+    const running = await this.ledgerRepo.running();
+    return {
+      counts: await this.ledgerRepo.countsByStatus(),
+      running: running.map(e => ({ agentId: e.agentId, title: e.titleMasked, ...(e.startedAt ? { startedAt: new Date(e.startedAt).toISOString() } : {}) })),
+      pausedAll: !!(await this.stateRepo.get<{ paused: boolean }>('office:pausedAll'))?.paused,
+      ...(lim && lim.at > this.now() ? { resumeAt: lim.at } : {}),
+      concurrency: this.o.concurrency,
     };
   }
 

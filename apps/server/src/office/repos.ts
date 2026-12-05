@@ -51,6 +51,31 @@ export class LedgerRepo {
     return (await this.col.find(filter).sort({ priority: 1, createdAt: 1 }).toArray()) as unknown as LedgerEntry[];
   }
 
+  /**
+   * Atomic pick: only one caller can move a queued entry to running (it gets the entry back, the others get null).
+   * Sets the start time and the first lease.
+   */
+  async claim(id: string, now: Date, leaseUntil: Date): Promise<LedgerEntry | null> {
+    const r = await this.col.findOneAndUpdate(
+      { _id: id, status: 'queued' } as Document,
+      { $set: { status: 'running', startedAt: now, leaseUntil } },
+      { returnDocument: 'after' },
+    );
+    return r as unknown as LedgerEntry | null;
+  }
+
+  /** Entries in flight, oldest start first. */
+  async running(): Promise<LedgerEntry[]> {
+    return (await this.col.find({ status: 'running' }).sort({ startedAt: 1 }).toArray()) as unknown as LedgerEntry[];
+  }
+
+  /** Entry counts for every status (queue strip). */
+  async countsByStatus(): Promise<Record<LedgerEntry['status'], number>> {
+    const out: Record<LedgerEntry['status'], number> = { queued: 0, running: 0, answered: 0, andon: 0, failed: 0, refused: 0 };
+    for (const d of (await this.col.find({}).toArray()) as unknown as LedgerEntry[]) if (d.status in out) out[d.status]++;
+    return out;
+  }
+
   /** Counts by status (queue strip, `!office status`). */
   async countByStatus(status: LedgerEntry['status']): Promise<number> {
     return (await this.col.find({ status }).toArray()).length;
