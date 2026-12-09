@@ -70,7 +70,7 @@ export class FlowService implements AttentionSource {
         body: pick(lang, `${o.open} open PRs (limit ${s.wipLimit}).`, `${o.open} PRs abertos (limite ${s.wipLimit}).`),
       })).catch(() => false);
     }
-    for (const p of s.stale) {
+    for (const p of this.cfg.flow.staleNotify ? s.stale : []) {
       const st = STATUS_TEXT[p.status] ?? p.status;
       await this.hub.send(makeAlert({
         kind: 'flow_stale_pr', tag: `${p.url}:flow_stale_pr:${d}`, url: p.url,

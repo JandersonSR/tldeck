@@ -176,6 +176,7 @@ const EnvSchema = z.object({
   STALE_PR_PERCENTILE: intWithDefault(85, 50, 99),
   STALE_PR_MIN_SAMPLES: intWithDefault(10, 1, 1000),
   STALE_PR_FALLBACK_HOURS: intWithDefault(48, 1, 720),
+  STALE_PR_NOTIFY: z.preprocess(empty, z.enum(['on', 'off']).default('on')),
   CI_REPOS: optStr,
   CI_POLL_MIN: intWithDefault(30, 5, 1440),
   CI_LOOKBACK_DAYS: intWithDefault(14, 1, 90),
@@ -307,7 +308,7 @@ export interface Config {
   /** Weekly report: Monday HH:MM (local); undefined = no notification. */
   report: { notifyAt: string | undefined };
   /** Flow health: WIP limit per person (undefined = off) and stale-PR thresholds. */
-  flow: { wipLimit: number | undefined; stalePercentile: number; staleMinSamples: number; staleFallbackHours: number };
+  flow: { wipLimit: number | undefined; stalePercentile: number; staleMinSamples: number; staleFallbackHours: number; staleNotify: boolean };
   /** CI health (GitHub Actions): repos (empty = those seen in the PRs), polling and warning thresholds. */
   ci: { repos: string[]; pollMin: number; lookbackDays: number; failRateWarn: number; flakyWarn: number };
   /** SLOs and error budget: definitions file (undefined = off) and the optional Prometheus source. */
@@ -486,6 +487,7 @@ function parseConfigRaw(env: NodeJS.ProcessEnv): Config {
     flow: {
       wipLimit: e.WIP_LIMIT_PER_PERSON, stalePercentile: e.STALE_PR_PERCENTILE,
       staleMinSamples: e.STALE_PR_MIN_SAMPLES, staleFallbackHours: e.STALE_PR_FALLBACK_HOURS,
+      staleNotify: e.STALE_PR_NOTIFY === 'on',
     },
     ci: {
       repos: list(e.CI_REPOS), pollMin: e.CI_POLL_MIN, lookbackDays: e.CI_LOOKBACK_DAYS,

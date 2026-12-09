@@ -54,7 +54,7 @@ describe('parseConfig', () => {
     expect(c.merge).toEqual({ enabled: false, method: 'repo' });
     expect(c.trace).toEqual({ suspectHours: 48, serviceRepos: [] });
     expect(c.report.notifyAt).toBeUndefined();
-    expect(c.flow).toEqual({ wipLimit: undefined, stalePercentile: 85, staleMinSamples: 10, staleFallbackHours: 48 });
+    expect(c.flow).toEqual({ wipLimit: undefined, stalePercentile: 85, staleMinSamples: 10, staleFallbackHours: 48, staleNotify: true });
     expect(c.ci).toEqual({ repos: [], pollMin: 30, lookbackDays: 14, failRateWarn: 20, flakyWarn: 3 });
     expect(c.slo).toMatchObject({ file: undefined, pollMin: 10, freezeAt: 100, prometheus: undefined });
     expect(c.webhooks).toEqual({ port: undefined, githubSecret: undefined, secret: undefined, sigHeader: 'x-tldeck-signature' });
