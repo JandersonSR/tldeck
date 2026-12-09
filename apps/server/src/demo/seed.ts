@@ -114,7 +114,7 @@ export async function seedDemo(store: DeckStore, lang: DemoLang, now = Date.now(
     const mergedAt = merged ? statusHistory[statusHistory.length - 1]!.enteredAt : null;
     const hotfix = i === 5 || i === 14;
     const title = hotfix ? titles[5]! : `${titles[i % titles.length]!}${i > 8 ? ` (${i})` : ''}`;
-    const reviewers = repo === 'loans-api' ? ['Janderson', ...(i % 4 === 0 ? ['Ana'] : [])] : repo === 'web' ? ['Bruno', 'Carla'] : ['Felipe'];
+    const reviewers = repo === 'loans-api' ? ['Diego', ...(i % 4 === 0 ? ['Ana'] : [])] : repo === 'web' ? ['Bruno', 'Carla'] : ['Felipe'];
     const status = merged ? 'merged' : 'review_queue';
     const pr = {
       url: gh(repo, 'pull', 300 + i), title, owner: author, author: author.toLowerCase(), status, derivedStatus: status, statusOverride: null,
