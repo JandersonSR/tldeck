@@ -180,7 +180,7 @@ export class PrsRepo {
   async listForKnowledge(since: Date): Promise<TrackedIssue[]> {
     return this.col.find(
       { 'prs.mergedAt': { $gte: since } },
-      { projection: { 'prs.url': 1, 'prs.repo': 1, 'prs.owner': 1, 'prs.state': 1, 'prs.mergedAt': 1, 'prs.reviewers': 1 } },
+      { projection: { title: 1, 'prs.url': 1, 'prs.repo': 1, 'prs.owner': 1, 'prs.state': 1, 'prs.mergedAt': 1, 'prs.reviewers': 1, 'prs.title': 1, 'prs.head': 1 } },
     ).limit(5000).toArray() as Promise<TrackedIssue[]>;
   }
 

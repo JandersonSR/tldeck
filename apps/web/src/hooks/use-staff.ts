@@ -21,9 +21,21 @@ export interface RepoKnowledge {
   authors: Array<{ name: string; prs: number }>; reviewers: Array<{ name: string; prs: number }>;
   topAuthorShare: number | null; topReviewerShare: number | null; unreviewed: number; unknownReviewers: number;
 }
+export type KnowledgeBy = 'repo' | 'feature';
+export interface KnowledgeFeature { key: string; id: string; title: string; map: string }
 export interface Knowledge {
-  configured: boolean; days: number; prs: number; withReviewerData: number; repos: RepoKnowledge[];
+  configured: boolean; days: number; prs: number; withReviewerData: number;
+  /** Groups: repositories, or features (key `<map>:<id>`) when by = feature. */
+  repos: RepoKnowledge[];
   people: Array<{ name: string; authored: number; reviewed: number; repos: number; soleReviewerOf: string[] }>;
+  by: KnowledgeBy;
+  /** Some feature brain (FEAT_MAPS) is configured. */
+  featMaps: boolean;
+  /** PRs the grouping could not place (no feature identified). */
+  unmapped: number;
+  features?: Record<string, KnowledgeFeature>;
+  via?: { files: number; text: number };
+  filesError?: string;
 }
 
 export const SEVERITIES = ['sev1', 'sev2', 'sev3', 'sev4'] as const;
@@ -93,7 +105,7 @@ export interface EvalSummary {
 
 // ---------- Leitura ----------
 export const useDora = (days: string) => useQuery({ queryKey: ['dora', days], queryFn: () => api.get<Dora>(`/api/dora?days=${days}`), refetchInterval: 5 * 60_000 });
-export const useKnowledge = (days: string) => useQuery({ queryKey: ['knowledge', days], queryFn: () => api.get<Knowledge>(`/api/knowledge?days=${days}`), refetchInterval: 10 * 60_000 });
+export const useKnowledge = (days: string, by: KnowledgeBy = 'repo') => useQuery({ queryKey: ['knowledge', days, by], queryFn: () => api.get<Knowledge>(`/api/knowledge?days=${days}&by=${by}`), refetchInterval: 10 * 60_000 });
 export const useIncidents = () => useQuery({ queryKey: ['incidents'], queryFn: () => api.get<{ configured: boolean; items: Incident[]; alerts: IncidentAlerts }>('/api/incidents') });
 export const useDecisions = () => useQuery({ queryKey: ['decisions'], queryFn: () => api.get<{ configured: boolean; items: Decision[]; alerts: DecisionAlerts }>('/api/decisions') });
 export const useInitiatives = () => useQuery({ queryKey: ['initiatives'], queryFn: () => api.get<{ configured: boolean; today?: string; items: Initiative[] }>('/api/initiatives'), refetchInterval: 5 * 60_000 });

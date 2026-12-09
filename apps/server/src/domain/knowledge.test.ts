@@ -46,3 +46,19 @@ describe('computeKnowledge', () => {
     expect(k.withReviewerData).toBe(9);
   });
 });
+
+describe('computeKnowledge by feature', () => {
+  const a = pr('acme/api', 'Ana', ['Bruno']), b = pr('acme/api', 'Carla', ['Ana']), c = pr('acme/web', 'Diego', []);
+  const groups: Record<string, string[]> = { [a.url]: ['FEAT-X', 'FEAT-Y'], [b.url]: ['FEAT-X'], [c.url]: [] };
+  const k = computeKnowledge([a, b, c], 30, NOW, p => groups[p.url] ?? []);
+
+  it('a PR counts in each of its features; PRs without one are unmapped', () => {
+    expect(Object.fromEntries(k.repos.map(r => [r.repo, r.prs]))).toEqual({ 'FEAT-X': 2, 'FEAT-Y': 1 });
+    expect(k.prs).toBe(3);
+    expect(k.unmapped).toBe(1);
+  });
+
+  it('person totals count each PR once', () => {
+    expect(k.people.find(p => p.name === 'Ana')).toMatchObject({ authored: 1, reviewed: 1, repos: 2 });
+  });
+});

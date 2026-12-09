@@ -14,5 +14,13 @@ export const PT_R3: Record<string, string> = {
   '{scope} cost is at {pct}% of the monthly budget': 'O custo de {scope} está em {pct}% do orçamento mensal',
   '{scope} cost passed the monthly budget ({pct}%)': 'O custo de {scope} passou do orçamento mensal ({pct}%)',
   'The service catalog file is invalid: {error}': 'O arquivo do catálogo de serviços é inválido: {error}',
+  'By feature': 'Por feature',
+  'Feature': 'Feature',
+  'High-risk features': 'Features com risco alto',
+  '{n} without an identified feature': '{n} sem feature identificada',
+  'A PR counts in a feature when its changed files fall in the feature\'s key paths (repos.md); otherwise by its title, branch and issue. A PR may count in more than one feature.': 'Um PR conta numa feature quando os arquivos alterados caem nos paths-chave dela (repos.md); senão, pelo título, branch e issue. Um PR pode contar em mais de uma feature.',
+  'By files: {files} · by text: {text}.': 'Por arquivos: {files} · por texto: {text}.',
+  'Could not read the changed files ({error}); features were matched by text only.': 'Não foi possível ler os arquivos alterados ({error}); as features foram identificadas só pelo texto.',
+  'Suggestion: pair someone else on reviews in these features for a few weeks.': 'Sugestão: coloque mais alguém revisando junto nessas features por algumas semanas.',
 };
 export const SERVER_PT_R3: Record<string, string> = {};

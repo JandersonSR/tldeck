@@ -13,6 +13,7 @@ import {
   computeInitiative, findCycle, INITIATIVE_STATUSES, RISK_LEVELS, STAGE_STATUSES, type Initiative,
 } from '../domain/initiatives.js';
 import { computeKnowledge, type KnowledgePr } from '../domain/knowledge.js';
+import type { PrFeatureMapper } from '../featmap/pr-features.js';
 import { DocRepo, isId, maskFields } from '../store/doc-repo.js';
 import type { DeckStore } from '../store/store.js';
 import { PrsRepo } from '../store/prs-repo.js';
@@ -139,7 +140,7 @@ function maskInitiative(x: InitiativeInput, m: (s: string) => string): Initiativ
 
 const localToday = (tzOffsetMin: number) => new Date(Date.now() + tzOffsetMin * 60_000).toISOString().slice(0, 10);
 
-export async function staffRoutes(app: FastifyInstance, opts: { config: Config; store: DeckStore; mask: Mask; infra?: InfraService }): Promise<void> {
+export async function staffRoutes(app: FastifyInstance, opts: { config: Config; store: DeckStore; mask: Mask; infra?: InfraService; features?: PrFeatureMapper }): Promise<void> {
   const { config, store } = opts;
   const m = (s: string) => opts.mask(s).text;
   const prs = new PrsRepo(store);
@@ -168,14 +169,30 @@ export async function staffRoutes(app: FastifyInstance, opts: { config: Config; 
     };
   });
 
+  const KnowledgeQuery = DaysQuery(90).extend({ by: z.enum(['repo', 'feature']).default('repo') });
+
   app.get('/api/knowledge', async (req) => {
-    const { days } = DaysQuery(90).parse(req.query);
-    if (!(await ready())) return { configured: false, ...computeKnowledge([], days) };
+    const { days, by } = KnowledgeQuery.parse(req.query);
+    const featMaps = !!opts.features?.configured;
+    if (!(await ready())) return { configured: false, by, featMaps, ...computeKnowledge([], days) };
     const docs = await prs.listForKnowledge(new Date(Date.now() - days * 86_400_000));
-    const list: KnowledgePr[] = docs.flatMap(d => (d.prs ?? []).map(p => ({
+    const rows = docs.flatMap(d => (d.prs ?? []).map(p => ({ p, issueTitle: d.title })));
+    const list: KnowledgePr[] = rows.map(({ p }) => ({
       url: p.url, repo: p.repo, owner: p.owner, state: p.state, mergedAt: p.mergedAt, reviewers: p.reviewers,
-    })));
-    return { configured: true, ...computeKnowledge(list, days) };
+    }));
+    if (by === 'repo' || !opts.features || !featMaps) return { configured: true, by, featMaps, ...computeKnowledge(list, days) };
+
+    // By feature: only the merged PRs of the period go to the mapper (GitHub reads only what it needs).
+    const since = Date.now() - days * 86_400_000;
+    const inPeriod = rows.filter(({ p }) => p.state === 'merged' && p.repo && p.mergedAt && new Date(p.mergedAt).getTime() >= since);
+    const unique = [...new Map(inPeriod.map(r => [r.p.url, r] as const)).values()];
+    const mapped = await opts.features.map(unique.map(({ p, issueTitle }) => ({ url: p.url, repo: p.repo, title: p.title, head: p.head, issueTitle })));
+    const out = computeKnowledge(list, days, Date.now(), p => mapped.byUrl.get(p.url) ?? []);
+    return {
+      configured: true, by, featMaps, ...out,
+      features: Object.fromEntries(out.repos.map(r => [r.repo, mapped.features.get(r.repo) ?? { key: r.repo, id: r.repo, title: r.repo, map: '' }])),
+      via: mapped.via, ...(mapped.filesError ? { filesError: mapped.filesError } : {}),
+    };
   });
 
   // ---- Incidentes ----

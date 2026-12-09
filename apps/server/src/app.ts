@@ -13,6 +13,7 @@ import { SyncService } from './sync/service.js';
 import { healthRoutes } from './routes/health.js';
 import { featMapRoutes } from './routes/featmaps.js';
 import { FeatMapRegistry } from './featmap/registry.js';
+import { PrFeatureMapper } from './featmap/pr-features.js';
 import { AgentService } from './agents/service.js';
 import { runsRoutes } from './routes/runs.js';
 import { staffRoutes } from './routes/staff.js';
@@ -112,7 +113,7 @@ export async function buildApp({ config, store = new DeckStore(config.mongo), se
   await app.register(panelRoutes, { store, token: config.panel.readToken });
   const infra = new InfraService(config, store, mask, app.log);
   await app.register(infraRoutes, { infra });
-  await app.register(staffRoutes, { config, store, mask, infra });
+  await app.register(staffRoutes, { config, store, mask, infra, features: new PrFeatureMapper(featMaps, gh) });
   // Demo mode never pops native toasts or pushes to a phone.
   const hub = new AlertHub({
     rules: config.activities.rules, tzOffsetMin: config.team.tzOffsetMin,

@@ -12,6 +12,8 @@ export interface FeatPack {
   summary: string;
   tokens: number;         // the pack's token estimate
   file: string;           // caminho absoluto do YAML
+  /** Absolute path of the feature's repos.md (from deepPointers), when the brain has one. */
+  reposDoc?: string | undefined;
   updated?: string | undefined;
 }
 

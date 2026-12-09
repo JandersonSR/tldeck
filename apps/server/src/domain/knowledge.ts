@@ -1,4 +1,4 @@
-// Knowledge concentration per repository, from who writes and who reviews the merged PRs.
+// Knowledge concentration per repository (or per feature), from who writes and who reviews the merged PRs.
 //
 // "Bus factor": the smallest number of people who, if they leave, leave more than half
 // of the period's PRs with no one who wrote or reviewed them. Greedy approximation: removes first
@@ -35,7 +35,15 @@ export interface RepoKnowledge {
 
 export interface PersonKnowledge { name: string; authored: number; reviewed: number; repos: number; soleReviewerOf: string[] }
 
-export interface Knowledge { days: number; repos: RepoKnowledge[]; people: PersonKnowledge[]; prs: number; withReviewerData: number }
+export interface Knowledge {
+  days: number; repos: RepoKnowledge[]; people: PersonKnowledge[]; prs: number; withReviewerData: number;
+  /** PRs the grouping could not place (e.g. no feature identified). */
+  unmapped: number;
+}
+
+/** Groups a PR belongs to: its repository by default; a PR may belong to several (features). */
+export type GroupOf = (p: KnowledgePr) => string[];
+const byRepo: GroupOf = p => (p.repo ? [p.repo] : []);
 
 export const MIN_PRS = 5;
 
@@ -59,7 +67,7 @@ export function busFactor(prPeople: Array<Set<string>>): number {
 const ranked = (m: Map<string, number>) => [...m.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([name, prs]) => ({ name, prs }));
 const inc = (m: Map<string, number>, k: string) => m.set(k, (m.get(k) ?? 0) + 1);
 
-export function computeKnowledge(prsIn: KnowledgePr[], days: number, now = Date.now()): Knowledge {
+export function computeKnowledge(prsIn: KnowledgePr[], days: number, now = Date.now(), groupOf: GroupOf = byRepo): Knowledge {
   const since = now - days * 86_400_000;
   const byUrl = new Map<string, KnowledgePr>();
   for (const p of prsIn) {
@@ -69,7 +77,12 @@ export function computeKnowledge(prsIn: KnowledgePr[], days: number, now = Date.
   const prs = [...byUrl.values()];
 
   const repos = new Map<string, KnowledgePr[]>();
-  for (const p of prs) repos.set(p.repo!, [...(repos.get(p.repo!) ?? []), p]);
+  let unmapped = 0;
+  for (const p of prs) {
+    const keys = [...new Set(groupOf(p))];
+    if (!keys.length) unmapped++;
+    for (const key of keys) repos.set(key, [...(repos.get(key) ?? []), p]);
+  }
 
   const people = new Map<string, { authored: number; reviewed: number; repos: Set<string>; soleReviewerOf: string[] }>();
   const person = (n: string) => {
@@ -77,6 +90,13 @@ export function computeKnowledge(prsIn: KnowledgePr[], days: number, now = Date.
     if (!x) people.set(n, x = { authored: 0, reviewed: 0, repos: new Set(), soleReviewerOf: [] });
     return x;
   };
+
+  // Totals per person count each PR once, even when it falls in several groups.
+  const reviewersOf = (p: KnowledgePr) => [...new Set((p.reviewers ?? []).filter(r => r && r !== p.owner))];
+  for (const p of prs) {
+    person(p.owner).authored++;
+    for (const r of reviewersOf(p)) person(r).reviewed++;
+  }
 
   const out: RepoKnowledge[] = [];
   for (const [repo, list] of repos) {
@@ -86,12 +106,11 @@ export function computeKnowledge(prsIn: KnowledgePr[], days: number, now = Date.
     let unknown = 0;
     const sets = list.map(p => {
       inc(authors, p.owner);
-      person(p.owner).authored++;
       person(p.owner).repos.add(repo);
-      const revs = [...new Set((p.reviewers ?? []).filter(r => r && r !== p.owner))];
+      const revs = reviewersOf(p);
       if (!p.reviewers) unknown++;
       else if (!revs.length) unreviewed++;
-      for (const r of revs) { inc(reviewers, r); person(r).reviewed++; person(r).repos.add(repo); }
+      for (const r of revs) { inc(reviewers, r); person(r).repos.add(repo); }
       return new Set([p.owner, ...revs]);
     });
     const bf = busFactor(sets);
@@ -112,7 +131,7 @@ export function computeKnowledge(prsIn: KnowledgePr[], days: number, now = Date.
   const order: Record<KnowledgeRisk, number> = { high: 0, medium: 1, low: 2 };
   out.sort((a, b) => Number(a.lowData) - Number(b.lowData) || order[a.risk] - order[b.risk] || b.prs - a.prs);
   return {
-    days, repos: out, prs: prs.length, withReviewerData: prs.filter(p => p.reviewers).length,
+    days, repos: out, prs: prs.length, withReviewerData: prs.filter(p => p.reviewers).length, unmapped,
     people: [...people.entries()].map(([name, x]) => ({ name, authored: x.authored, reviewed: x.reviewed, repos: x.repos.size, soleReviewerOf: x.soleReviewerOf.sort() }))
       .sort((a, b) => b.soleReviewerOf.length - a.soleReviewerOf.length || (b.authored + b.reviewed) - (a.authored + a.reviewed)),
   };

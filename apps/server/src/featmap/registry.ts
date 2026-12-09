@@ -6,6 +6,7 @@ import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
 import type { Config } from '../config.js';
 import { execCmd } from '../util/exec.js';
+import { parseFeatureRepos, parseRepoIndex, type FeaturePaths } from './paths.js';
 import { mapsForRepo, searchPacks } from './search.js';
 import type { FeatHit, FeatMapInfo, FeatPack } from './types.js';
 
@@ -23,7 +24,8 @@ function loadPacks(name: string, root: string): FeatPack[] {
     const file = path.resolve(root, entry.path);
     if (!file.startsWith(path.resolve(root))) continue; // never leave the RAG folder
     let doc: Record<string, unknown> = {};
-    try { doc = (parseYaml(fs.readFileSync(file, 'utf8')) ?? {}) as Record<string, unknown>; } catch { /* pack ilegível: usa o índice */ }
+    let raw = '';
+    try { raw = fs.readFileSync(file, 'utf8'); doc = (parseYaml(raw) ?? {}) as Record<string, unknown>; } catch { /* pack ilegível: usa o índice */ }
     const e = entry as Record<string, unknown>;
     const summary = str(doc.summary);
     out.push({
@@ -42,6 +44,12 @@ function loadPacks(name: string, root: string): FeatPack[] {
       summary,
       tokens: Number(e.tokenBudgetHint ?? e.tokens ?? 0) || Math.ceil(summary.length / 4) + 100,
       file,
+      reposDoc: (() => {
+        // From the parsed pack, or straight from the text when the YAML does not parse (generated packs may be invalid).
+        const rel = arr(doc.deepPointers).find(d => /(^|\/)repos\.md$/.test(d)) ?? /^\s*-\s*(\S*\/repos\.md)\s*$/m.exec(raw)?.[1];
+        const abs = rel && path.resolve(root, rel);
+        return abs && abs.startsWith(path.resolve(root)) && fs.existsSync(abs) ? abs : undefined;
+      })(),
       updated: str(doc.updated ?? e.updated) || undefined,
     });
   }
@@ -63,6 +71,7 @@ async function gitInfo(root: string): Promise<Pick<FeatMapInfo, 'remote' | 'last
 
 export class FeatMapRegistry {
   private cache = new Map<string, { mtime: number; packs: FeatPack[]; info: FeatMapInfo }>();
+  private pathsCache = new Map<string, { mtime: number; index: Map<string, FeaturePaths[]> }>();
 
   constructor(private readonly cfg: Pick<Config, 'paths' | 'featMapRoutes' | 'featContextTokens'>) {}
 
@@ -101,6 +110,34 @@ export class FeatMapRegistry {
     const maps = mapsForRepo(this.names, this.cfg.featMapRoutes, opts.repo);
     const hits = searchPacks(packs, query, { maps, repo: opts.repo, limit: opts.limit ?? 5, tokenBudget: this.cfg.featContextTokens });
     return { maps, hits };
+  }
+
+  /**
+   * Code paths per feature (key `<map>:<id>`), from each feature's repos.md. Brains without repos.md
+   * (or without a "Path" column) contribute nothing here; those features are matched by text.
+   */
+  async featurePaths(): Promise<Map<string, FeaturePaths[]>> {
+    const out = new Map<string, FeaturePaths[]>();
+    for (const m of this.cfg.paths.featMaps) {
+      const loaded = await this.load(m.name, m.path);
+      let hit = this.pathsCache.get(m.name);
+      if (!hit || hit.mtime !== loaded.mtime) {
+        let repoIndex = new Map<string, string>();
+        try { repoIndex = parseRepoIndex(fs.readFileSync(path.join(m.path, 'repositories', '_index.md'), 'utf8')); } catch { /* no repo index: REPO-X -> x */ }
+        const index = new Map<string, FeaturePaths[]>();
+        for (const p of loaded.packs) {
+          if (!p.reposDoc) continue;
+          try {
+            const list = parseFeatureRepos(fs.readFileSync(p.reposDoc, 'utf8'), repoIndex);
+            if (list.length) index.set(`${p.map}:${p.id}`, list);
+          } catch { /* unreadable repos.md */ }
+        }
+        hit = { mtime: loaded.mtime, index };
+        this.pathsCache.set(m.name, hit);
+      }
+      for (const [k, v] of hit.index) out.set(k, v);
+    }
+    return out;
   }
 
   /** Pack content for the prompt (Phase 3). */

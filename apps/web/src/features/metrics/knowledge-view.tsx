@@ -1,9 +1,10 @@
-// Knowledge concentration: where the team depends on one or two people to write or review.
+// Knowledge concentration: where the team depends on one or two people to write or review,
+// per repository or per feature (features from the FEAT_MAPS brains).
 import { Info, Users } from 'lucide-react';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { EmptyState, Mono, Pill, type Tone } from '@/components/common';
-import { useKnowledge, type KnowledgeRisk, type RepoKnowledge } from '@/hooks/use-staff';
+import { useKnowledge, type KnowledgeBy, type KnowledgeFeature, type KnowledgeRisk, type RepoKnowledge } from '@/hooks/use-staff';
 import { k, t } from '@/lib/i18n';
 import { usePref } from '@/lib/prefs';
 import { pct, Tile } from './shared';
@@ -24,11 +25,15 @@ function People({ list, total }: { list: Array<{ name: string; prs: number }>; t
   );
 }
 
-function RepoRow({ r }: { r: RepoKnowledge }) {
+function RepoRow({ r, feature }: { r: RepoKnowledge; feature?: KnowledgeFeature | undefined }) {
   const reviewed = r.prs - r.unknownReviewers - r.unreviewed;
   return (
     <tr className="border-b align-top last:border-0">
-      <td className="px-4 py-2"><Mono className="text-[12px]">{r.repo}</Mono></td>
+      <td className="px-4 py-2">
+        {feature
+          ? <span className="flex flex-col"><span>{feature.title}</span><Mono className="text-[11px] text-muted-foreground">{feature.id}{feature.map ? ` · ${feature.map}` : ''}</Mono></span>
+          : <Mono className="text-[12px]">{r.repo}</Mono>}
+      </td>
       <td className="px-4 py-2"><Pill tone={r.lowData ? 'neutral' : RISK[r.risk].tone}>{t(r.lowData ? 'little data' : RISK[r.risk].label)}</Pill></td>
       <td className="px-4 py-2 text-right tabular-nums">{r.busFactor}</td>
       <td className="px-4 py-2 text-right tabular-nums">{r.prs}</td>
@@ -41,8 +46,13 @@ function RepoRow({ r }: { r: RepoKnowledge }) {
 
 export function KnowledgeView() {
   const [range, setRange] = usePref<Range>('metrics.knowledge.range', '90');
-  const q = useKnowledge(range);
+  const [byPref, setBy] = usePref<KnowledgeBy>('metrics.knowledge.by', 'repo');
+  const q = useKnowledge(range, byPref);
   const d = q.data;
+  // Without a brain in FEAT_MAPS the server answers by repository; the toggle only shows when it can work.
+  const by: KnowledgeBy = d?.by ?? byPref;
+  const byFeature = by === 'feature';
+  const label = (key: string) => (byFeature ? d?.features?.[key]?.id ?? key : key);
   const high = d?.repos.filter(r => !r.lowData && r.risk === 'high').length ?? 0;
   const sole = d?.people.filter(p => p.soleReviewerOf.length) ?? [];
 
@@ -53,6 +63,14 @@ export function KnowledgeView() {
         <Tabs value={range} onValueChange={v => setRange(v as Range)}>
           <TabsList>{RANGES.map(r => <TabsTrigger key={r} value={r}>{t('{n} days', { n: r })}</TabsTrigger>)}</TabsList>
         </Tabs>
+        {d?.featMaps && (
+          <Tabs value={by} onValueChange={v => setBy(v as KnowledgeBy)}>
+            <TabsList>
+              <TabsTrigger value="repo">{t('By repository')}</TabsTrigger>
+              <TabsTrigger value="feature">{t('By feature')}</TabsTrigger>
+            </TabsList>
+          </Tabs>
+        )}
         <p className="flex items-center gap-1.5 text-[11px] text-muted-foreground lg:ml-auto">
           <Info className="size-3.5" /> {t('Bus factor: how many people must leave for more than half of the PRs to have nobody who wrote or reviewed them.')}
         </p>
@@ -65,23 +83,35 @@ export function KnowledgeView() {
       {d?.configured && d.prs > 0 && (
         <>
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-            <Tile label={t('High-risk repositories')} value={String(high)} sub={t('of {n} with enough data', { n: d.repos.filter(r => !r.lowData).length })} />
+            <Tile label={t(byFeature ? 'High-risk features' : 'High-risk repositories')} value={String(high)} sub={t('of {n} with enough data', { n: d.repos.filter(r => !r.lowData).length })} />
             <Tile label={t('Near-sole reviewer')} value={String(sole.length)} sub={sole.length ? sole.slice(0, 3).map(p => p.name).join(', ') : t('nobody')} />
-            <Tile label={t('Merged PRs')} value={String(d.prs)} sub={t('in {n} repositories', { n: d.repos.length })} />
+            <Tile label={t('Merged PRs')} value={String(d.prs)}
+              sub={byFeature ? t('{n} without an identified feature', { n: d.unmapped }) : t('in {n} repositories', { n: d.repos.length })} />
             <Tile label={t('With reviewer data')} value={pct(d.prs ? d.withReviewerData / d.prs : null)} sub={t('Older PRs lack this information')} />
           </div>
 
+          {byFeature && (
+            <p className="flex items-start gap-1.5 text-[11px] text-muted-foreground">
+              <Info className="mt-0.5 size-3.5 shrink-0" />
+              <span>
+                {t('A PR counts in a feature when its changed files fall in the feature\'s key paths (repos.md); otherwise by its title, branch and issue. A PR may count in more than one feature.')}
+                {d.via && ` ${t('By files: {files} · by text: {text}.', { files: d.via.files, text: d.via.text })}`}
+              </span>
+            </p>
+          )}
+          {byFeature && d.filesError && <p className="text-xs text-warning">{t('Could not read the changed files ({error}); features were matched by text only.', { error: d.filesError })}</p>}
+
           <section className="overflow-hidden rounded-xl border bg-card shadow-xs">
-            <h3 className="border-b px-4 py-3 text-sm font-semibold">{t('By repository')}</h3>
+            <h3 className="border-b px-4 py-3 text-sm font-semibold">{t(byFeature ? 'By feature' : 'By repository')}</h3>
             <div className="overflow-auto">
               <table className="w-full text-xs">
                 <thead className="text-muted-foreground"><tr className="border-b text-left">
-                  <th className="px-4 py-2 font-medium">{t('Repository')}</th><th className="px-4 font-medium">{t('Risk')}</th>
+                  <th className="px-4 py-2 font-medium">{t(byFeature ? 'Feature' : 'Repository')}</th><th className="px-4 font-medium">{t('Risk')}</th>
                   <th className="px-4 text-right font-medium">{t('Bus factor')}</th><th className="px-4 text-right font-medium">PRs</th>
                   <th className="px-4 font-medium">{t('Who writes')}</th><th className="px-4 font-medium">{t('Who reviews')}</th>
                   <th className="px-4 text-right font-medium">{t('No review')}</th>
                 </tr></thead>
-                <tbody>{d.repos.map(r => <RepoRow key={r.repo} r={r} />)}</tbody>
+                <tbody>{d.repos.map(r => <RepoRow key={r.repo} r={r} feature={byFeature ? d.features?.[r.repo] : undefined} />)}</tbody>
               </table>
             </div>
           </section>
@@ -90,9 +120,9 @@ export function KnowledgeView() {
             <section className="rounded-xl border bg-card p-4 shadow-xs">
               <h3 className="mb-2 text-sm font-semibold">{t('Where only one person reviews')}</h3>
               <ul className="space-y-1 text-xs">
-                {sole.map(p => <li key={p.name}><b>{p.name}</b> <span className="text-muted-foreground">{t('reviews 80% or more in')}</span> {p.soleReviewerOf.map(r => <Mono key={r} className="mr-1.5 text-[11px]">{r}</Mono>)}</li>)}
+                {sole.map(p => <li key={p.name}><b>{p.name}</b> <span className="text-muted-foreground">{t('reviews 80% or more in')}</span> {p.soleReviewerOf.map(r => <Mono key={r} className="mr-1.5 text-[11px]">{label(r)}</Mono>)}</li>)}
               </ul>
-              <p className="mt-2 text-[11px] text-muted-foreground">{t('Suggestion: pair someone else on reviews in these repositories for a few weeks.')}</p>
+              <p className="mt-2 text-[11px] text-muted-foreground">{t(byFeature ? 'Suggestion: pair someone else on reviews in these features for a few weeks.' : 'Suggestion: pair someone else on reviews in these repositories for a few weeks.')}</p>
             </section>
           )}
         </>
