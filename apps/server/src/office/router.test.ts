@@ -35,6 +35,13 @@ describe('routeMessage', () => {
     expect(routeMessage(msg({ text: 'agent:ghost hi', mentions: [] }), ctx())).toEqual({ action: 'unknown_agent' });
   });
 
+  it("mentioning the bot's managed role counts as mentioning the bot; other roles do not", () => {
+    const roleMsg = msg({ text: '<@&r1> how does X work?', mentions: [], roleMentions: ['r1'] });
+    expect(routeMessage(roleMsg, ctx({ botRoleIds: new Set(['r1']) }))).toEqual({ action: 'run', agentId: 'nina', text: 'how does X work?' });
+    expect(routeMessage(roleMsg, ctx())).toEqual({ action: 'ignore', reason: 'no_mention' });
+    expect(routeMessage(msg({ text: '<@&r2> hi', mentions: [], roleMentions: ['r2'] }), ctx({ botRoleIds: new Set(['r1']) }))).toEqual({ action: 'ignore', reason: 'no_mention' });
+  });
+
   it('mention in a channel without cards is unknown_agent', () => {
     expect(routeMessage(msg({ channelId: 'c3' }), ctx({ channels: [{ role: 'misc', id: 'c3' }] }))).toEqual({ action: 'unknown_agent' });
   });

@@ -30,7 +30,8 @@ type Mask = (s: string) => { text: string; total?: number };
 type Log = Pick<FastifyBaseLogger, 'warn' | 'error'>;
 
 export type OfficeReader = Pick<ChatSource, 'messagesSince'>;
-export type OfficeWriter = Pick<OfficeDiscord, 'me' | 'getMessage' | 'react' | 'startThread' | 'send' | 'sendAsPersona' | 'reactionUsers' | 'editMessage' | 'reactionCounts'>;
+export type OfficeWriter = Pick<OfficeDiscord, 'me' | 'getMessage' | 'react' | 'startThread' | 'send' | 'sendAsPersona' | 'reactionUsers' | 'editMessage' | 'reactionCounts'>
+  & Partial<Pick<OfficeDiscord, 'botRoleIds'>>;
 export type OfficeRun = (spec: RunSpec, onEvent: (e: RunEvent) => void) => RunHandle;
 
 export interface OfficeDeps { reader?: OfficeReader; writer?: OfficeWriter; run?: OfficeRun; now?: () => number }
@@ -69,6 +70,7 @@ export class OfficeService {
   private state: OfficeState = 'off';
   private reason: string | undefined = 'not started';
   private botUserId = '';
+  private botRoleIds = new Set<string>();
   private startedAt = 0;
   private timer: NodeJS.Timeout | undefined;
   private ticking = false;
@@ -129,6 +131,9 @@ export class OfficeService {
       this.reloadRoster();
       this.botUserId = (await this.writer.me()).id;
       await this.stateRepo.set('bot', { id: this.botUserId });
+      // Optional: without it only the bot user mention (or agent:<id>) commands the office.
+      this.botRoleIds = new Set(await this.writer.botRoleIds?.(this.channelIds(), this.botUserId)
+        .catch(e => { this.log.warn({ err: errMsg(e) }, 'office could not read the bot role'); return []; }) ?? []);
     } catch (e) {
       this.state = 'error'; this.reason = errMsg(e);
       this.log.warn({ err: this.reason }, 'office could not start');
@@ -195,8 +200,8 @@ export class OfficeService {
 
   private async handleMessage(m: ChatMessage, paused: Set<string>): Promise<void> {
     const decision = routeMessage(
-      { authorId: m.authorId, isBot: m.isBot, channelId: m.channelId, text: m.text, mentions: m.mentions },
-      { ownerId: this.o.ownerId, botUserId: this.botUserId, channels: this.o.channels, cards: this.roster.cards, paused },
+      { authorId: m.authorId, isBot: m.isBot, channelId: m.channelId, text: m.text, mentions: m.mentions, roleMentions: m.groupMentions },
+      { ownerId: this.o.ownerId, botUserId: this.botUserId, botRoleIds: this.botRoleIds, channels: this.o.channels, cards: this.roster.cards, paused },
     );
     if (decision.action === 'ignore') return;
     if (decision.action === 'ambiguous' || decision.action === 'unknown_agent') {

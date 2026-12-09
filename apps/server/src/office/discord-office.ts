@@ -26,6 +26,8 @@ const Reactions = z.object({
   reactions: z.array(z.object({ emoji: z.object({ name: z.string().nullable().optional() }), count: z.number() })).default([]),
 });
 const Channel = z.object({ id: z.string() });
+const GuildOf = z.object({ guild_id: z.string().optional() });
+const Roles = z.array(z.object({ id: z.string(), tags: z.object({ bot_id: z.string().optional() }).optional() }));
 const User = z.object({ id: z.string(), username: z.string().optional() });
 
 type Fetcher = typeof fetch;
@@ -80,6 +82,20 @@ export class OfficeDiscord {
 
   async me(): Promise<{ id: string; username: string }> {
     return Me.parse(await this.call('GET', `${API}/users/@me`, undefined, true));
+  }
+
+  /** The managed role(s) Discord created for this bot in the servers of these channels (read-only). */
+  async botRoleIds(channelIds: string[], botId: string): Promise<string[]> {
+    const guilds = new Set<string>();
+    for (const ch of channelIds) {
+      const g = GuildOf.parse(await this.call('GET', `${API}/channels/${ch}`, undefined, true)).guild_id;
+      if (g) guilds.add(g);
+    }
+    const out: string[] = [];
+    for (const g of guilds) {
+      for (const r of Roles.parse(await this.call('GET', `${API}/guilds/${g}/roles`, undefined, true))) if (r.tags?.bot_id === botId) out.push(r.id);
+    }
+    return out;
   }
 
   async getMessage(channelId: string, messageId: string): Promise<OfficeMessage> {

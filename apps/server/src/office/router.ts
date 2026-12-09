@@ -8,11 +8,15 @@ export interface RouteMessage {
   text: string;
   /** User ids mentioned. */
   mentions: string[];
+  /** Role ids mentioned (Discord gives each bot a managed role with its name; @-ing it often picks the role). */
+  roleMentions?: string[] | undefined;
 }
 
 export interface RouteContext {
   ownerId: string | undefined;
   botUserId: string;
+  /** The bot's own managed role(s): mentioning one counts as mentioning the bot. */
+  botRoleIds?: ReadonlySet<string> | undefined;
   channels: Array<{ role: string; id: string }>;
   cards: AgentCard[];
   paused: ReadonlySet<string>;
@@ -33,8 +37,10 @@ export function routeMessage(msg: RouteMessage, ctx: RouteContext): RouteDecisio
   const roles = ctx.channels.filter(c => c.id === msg.channelId).map(c => c.role);
   if (!roles.length) return { action: 'ignore', reason: 'unknown_channel' };
 
-  const mentionRe = new RegExp(`<@!?${ctx.botUserId.replace(/\W/g, '')}>`, 'g');
-  const mentioned = msg.mentions.includes(ctx.botUserId) || new RegExp(mentionRe.source).test(msg.text);
+  const roles_ = [...(ctx.botRoleIds ?? [])].map(r => r.replace(/\W/g, '')).filter(Boolean);
+  const mentionRe = new RegExp(`<@!?${ctx.botUserId.replace(/\W/g, '')}>${roles_.length ? `|<@&(?:${roles_.join('|')})>` : ''}`, 'g');
+  const mentioned = msg.mentions.includes(ctx.botUserId) || (msg.roleMentions ?? []).some(r => ctx.botRoleIds?.has(r))
+    || new RegExp(mentionRe.source).test(msg.text);
   const token = TOKEN_RE.exec(msg.text);
   const clean = (t: string) => t.replace(mentionRe, ' ').replace(new RegExp(TOKEN_RE.source, 'gi'), ' ').replace(/\s+/g, ' ').trim();
 
