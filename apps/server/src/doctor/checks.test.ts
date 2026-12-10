@@ -55,6 +55,25 @@ describe('runDoctor', () => {
     expect(summarize(checks).error).toBeGreaterThan(0);
   });
 
+  it('no-llm-trace: off when empty, warn when empty with the office on, ok with patterns', async () => {
+    expect(find(await runDoctor(cfgOf({}), { env: {} }), 'no-llm-trace')?.state).toBe('off');
+    const on = await runDoctor(cfgOf({ OFFICE_ENABLED: '1', OFFICE_AGENTS_DIR: tmp(), OFFICE_MCP_CONFIG: path.join(tmp(), 'mcp.json') }), { env: {} });
+    expect(find(on, 'no-llm-trace')?.state).toBe('warn');
+    const set = find(await runDoctor(cfgOf({ NO_LLM_TRACE_REPOS: '*x*,api-y' }), { env: {} }), 'no-llm-trace')!;
+    expect(set.state).toBe('ok');
+    expect(set.detail).toContain('2 pattern');
+  });
+
+  it('office-output: error when the folder is inside a git repository', async () => {
+    const repo = tmp();
+    fs.mkdirSync(path.join(repo, '.git'));
+    const base = { OFFICE_ENABLED: '1', OFFICE_AGENTS_DIR: tmp(), OFFICE_MCP_CONFIG: path.join(tmp(), 'mcp.json') };
+    const bad = find(await runDoctor(cfgOf({ ...base, OFFICE_OUTPUT_DIR: path.join(repo, 'out') }), { env: {} }), 'office-output')!;
+    expect(bad.state).toBe('error');
+    expect(bad.hint).toContain('OFFICE_OUTPUT_DIR');
+    expect(find(await runDoctor(cfgOf({ ...base, OFFICE_OUTPUT_DIR: path.join(tmp(), 'out') }), { env: {} }), 'office-output')?.state).toBe('ok');
+  });
+
   it('invalid mcp.json is an error', async () => {
     const dir = tmp();
     const mcp = path.join(dir, 'mcp.json');

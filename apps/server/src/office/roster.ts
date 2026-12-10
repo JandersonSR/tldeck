@@ -4,13 +4,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
-import type { AgentCard } from './types.js';
+import type { AgentCard, OfficeExecutor } from './types.js';
 
 type Env = Record<string, string | undefined>;
 
 export const MVP_BUILTIN_TOOLS = ['Read', 'Grep', 'Glob'];
 
 class CardError extends Error {}
+
+const EXECUTORS: Record<string, OfficeExecutor> = {
+  resposta: 'answer', tarefa: 'task', review: 'review', daily: 'daily', digest_daily: 'dailyDigest', docs: 'docs', runbook: 'runbook',
+};
 
 /** Replaces ${OFFICE_*} in the YAML code part (comments are left alone). Empty or unset → null. */
 function interpolate(yaml: string, env: Env): string {
@@ -49,9 +53,10 @@ const CardSchema = z.object({
   nome: z.string().trim().min(1),
   cargo: z.string().trim().min(1),
   nivel: z.string(),
+  executor: z.enum(['resposta', 'tarefa', 'review', 'daily', 'digest_daily', 'docs', 'runbook']).nullish(),
   objetivo_continuo: z.string().trim().min(1),
   persona: z.object({ avatar: z.string().nullish(), tom: z.string().nullish() }).nullish(),
-  gatilhos: z.object({ canais: nameList, mencao: z.boolean().nullish() }).nullish(),
+  gatilhos: z.object({ canais: nameList, mencao: z.boolean().nullish(), prefixos: nameList }).nullish(),
   ferramentas: z.object({
     builtin: nameList,
     mcp: z.record(z.string().regex(/^[A-Za-z0-9_-]+$/, 'invalid MCP server name'), McpEntry).nullish(),
@@ -97,8 +102,17 @@ export function parseCard(raw: string, file: string, env: Env = {}): ParseCardRe
       throw new CardError(p.error.issues.map(i => `${i.path.join('.') || 'card'}: ${i.message}`).join('; '));
     }
     const d = p.data;
-    if (d.nivel.trim() !== 'estagiario') throw new CardError(`nivel "${d.nivel}" is not supported yet (MVP: estagiario)`);
+    const executor = EXECUTORS[d.executor ?? 'resposta']!;
+    // Junior = reaches a draft PR (task, docs, runbook); the others stay interns.
+    const juniorOk = executor === 'task' || executor === 'docs' || executor === 'runbook';
+    const nivel = d.nivel.trim();
+    if (nivel !== 'estagiario' && !(juniorOk && nivel === 'junior')) {
+      throw new CardError(`nivel "${d.nivel}" is not supported yet (${juniorOk ? 'estagiario or junior' : 'MVP: estagiario'})`);
+    }
     const builtin = d.ferramentas?.builtin ?? [];
+    if (executor !== 'answer' && (builtin.length || Object.keys(d.ferramentas?.mcp ?? {}).length)) {
+      throw new CardError('executor cards cannot declare tools (the executor defines them)');
+    }
     const bad = builtin.filter(t => !MVP_BUILTIN_TOOLS.includes(t));
     if (bad.length) throw new CardError(`built-in tool not allowed in the MVP: ${bad.join(', ')} (allowed: ${MVP_BUILTIN_TOOLS.join(', ')})`);
     const mcp: AgentCard['tools']['mcp'] = {};
@@ -110,9 +124,13 @@ export function parseCard(raw: string, file: string, env: Env = {}): ParseCardRe
         name: d.nome,
         role: d.cargo,
         persona: { avatar: d.persona?.avatar ?? undefined, tone: d.persona?.tom ?? undefined },
-        level: 'intern',
+        executor,
+        level: nivel === 'junior' ? 'junior' : 'intern',
         goal: d.objetivo_continuo,
-        triggers: { channels: d.gatilhos?.canais ?? [], mention: d.gatilhos?.mencao ?? true },
+        triggers: {
+          channels: d.gatilhos?.canais ?? [], mention: d.gatilhos?.mencao ?? true,
+          prefixes: (d.gatilhos?.prefixos ?? []).map(x => x.trim().toLowerCase()).filter(Boolean),
+        },
         tools: { builtin, mcp },
         permissions: { write: d.permissoes?.escrita ?? [], propose: d.permissoes?.propor ?? [], forbidden: d.permissoes?.proibido ?? [] },
         credentials: d.credenciais ?? [],

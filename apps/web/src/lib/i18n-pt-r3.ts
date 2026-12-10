@@ -22,5 +22,9 @@ export const PT_R3: Record<string, string> = {
   'By files: {files} · by text: {text}.': 'Por arquivos: {files} · por texto: {text}.',
   'Could not read the changed files ({error}); features were matched by text only.': 'Não foi possível ler os arquivos alterados ({error}); as features foram identificadas só pelo texto.',
   'Suggestion: pair someone else on reviews in these features for a few weeks.': 'Sugestão: coloque mais alguém revisando junto nessas features por algumas semanas.',
+  'Local copy: replicate the changes by hand (no PR for this repository)': 'Cópia local: replique as mudanças à mão (sem PR para este repositório)',
+  'Patch': 'Patch',
+  'Changed files': 'Arquivos alterados',
+  'Possible LLM traces in the patch': 'Possíveis rastros de LLM no patch',
 };
 export const SERVER_PT_R3: Record<string, string> = {};

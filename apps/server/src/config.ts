@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { parseLang, type ContentLang } from './domain/lang.js';
 import { DEFAULT_FAILURE_RE } from './domain/dora.js';
 import { parseNotifyRules, type NotifyRules } from './domain/activities.js';
+import { DEFAULT_NO_LLM_TRACE, parseTracePatterns } from './agents/no-llm-trace.js';
 
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 /** Where .env, the catalog, the SLO file and the office folders are resolved from (TLDECK_CONFIG_ROOT, default = REPO_ROOT). */
@@ -91,6 +92,8 @@ const EnvSchema = z.object({
   WORKTREES_DIR: optStr,
   REPOS: optStr,
   REPOS_ROOT: optStr,
+  NO_LLM_TRACE_REPOS: optStr,
+  DAILY_GIT_AUTHOR: optStr,
   AGENT_MODEL_REVIEW: optStr,
   AGENT_MODEL_TASK: optStr,
   AGENT_MODEL_TRIAGE: optStr,
@@ -154,6 +157,7 @@ const EnvSchema = z.object({
   OFFICE_CHANNELS: optStr,
   OFFICE_PERSONA_WEBHOOKS: optStr,
   OFFICE_DEBRIEF_INBOX: optStr,
+  OFFICE_OUTPUT_DIR: optStr,
   OFFICE_DIGEST_TIMES: optStr,
   OFFICE_MAX_RUNS_PER_AGENT_DAY: z.preprocess(empty, z.coerce.number().int().min(1).max(1000).optional()),
   OFFICE_MAX_USD_PER_AGENT_MONTH: z.preprocess(empty, z.coerce.number().min(0).max(10000).optional()),
@@ -207,6 +211,7 @@ const EnvSchema = z.object({
   OFFICE_APPROVALS_CHANNEL_ID: optStr,
   OFFICE_APPROVALS_TTL_HOURS: intWithDefault(24, 1, 168),
   OFFICE_APPROVALS_MERGE_READY: z.preprocess(empty, z.enum(['on', 'off']).default('on')),
+  OFFICE_RUN_REACTIONS: z.preprocess(empty, z.enum(['on', 'off']).default('on')),
   LEARNING_WINDOW_DAYS: intWithDefault(90, 14, 365),
   LEARNING_MIN_EVIDENCE: intWithDefault(3, 1, 100),
 });
@@ -269,6 +274,10 @@ export interface Config {
   deploy: { projects: number[]; dateField: RegExp; lookbackDays: number; baseBranches: string[]; prodBranches: string[] };
   /** End-to-end tasks: commands the agent may run and the independent verification per repo. */
   tasks: { testCommands: string[]; verify: Array<{ repo: string; command: string }> };
+  /** Repos that must never get LLM traces (NO_LLM_TRACE_REPOS, lowercase globs on the repo name): local copy, no push/PR, filtered patch. */
+  noLlmTrace: { patterns: string[] };
+  /** Personal daily requested through the office: the git author whose commits are listed (DAILY_GIT_AUTHOR; default `git config --global user.email`). */
+  daily: { gitAuthor: string | undefined };
   /** Regex marking a delivery as a failure fix (hotfix, rollback, revert…) in the DORA metrics. */
   dora: { failureRe: string };
   /** Demo mode: fictitious data, no real integration, temporary local database. */
@@ -298,6 +307,10 @@ export interface Config {
     engine: 'session' | 'api'; ledgerDays: number; auditDays: number; pollSec: number;
     /** Approve from the phone: owner reactions on a private channel (polled over REST). Off by default. */
     approvals: { enabled: boolean; channelId: string | undefined; ttlHours: number; mergeReady: boolean };
+    /** Owner reactions (✅ approve plan, 🗑️ discard, 🚀 open the draft PR) and replies in the thread of delegated work. */
+    runReactions: boolean;
+    /** Private output folder (outside git) for the docs and runbook executors: files are applied only here, with a backup first. */
+    outputDir: string;
   };
   /** Review routing by risk: critical path globs and score thresholds. */
   risk: { criticalPaths: string[]; highScore: number; mediumScore: number; hotMinPrs: number; newAuthorPrs: number };
@@ -437,6 +450,8 @@ function parseConfigRaw(env: NodeJS.ProcessEnv): Config {
       testCommands: e.TASK_TEST_COMMANDS ? list(e.TASK_TEST_COMMANDS) : DEFAULT_TASK_COMMANDS,
       verify: pairs(e.TASK_VERIFY, ';', '=').map(p => ({ repo: p.key, command: p.value })),
     },
+    noLlmTrace: { patterns: parseTracePatterns(e.NO_LLM_TRACE_REPOS ?? DEFAULT_NO_LLM_TRACE) },
+    daily: { gitAuthor: e.DAILY_GIT_AUTHOR?.trim() || undefined },
     dora: { failureRe: validRegex(e.DORA_FAILURE_RE) ?? DEFAULT_FAILURE_RE },
     demo: { on: e.DEMO === '1' || e.DEMO === 'true', lang: (e.DEMO_LANG ?? '').toLowerCase().startsWith('en') ? 'en' : 'pt-BR' },
     contentLang,
@@ -473,6 +488,8 @@ function parseConfigRaw(env: NodeJS.ProcessEnv): Config {
         enabled: e.OFFICE_APPROVALS === 'on', channelId: e.OFFICE_APPROVALS_CHANNEL_ID,
         ttlHours: e.OFFICE_APPROVALS_TTL_HOURS, mergeReady: e.OFFICE_APPROVALS_MERGE_READY === 'on',
       },
+      runReactions: e.OFFICE_RUN_REACTIONS === 'on',
+      outputDir: path.resolve(CONFIG_ROOT, e.OFFICE_OUTPUT_DIR ?? path.join(os.homedir(), '.agent-board', 'office', 'output')),
     },
     risk: {
       criticalPaths: list(e.RISK_CRITICAL_PATHS, ';'), highScore: e.RISK_HIGH_SCORE, mediumScore: e.RISK_MEDIUM_SCORE,

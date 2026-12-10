@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { loadKit, parseFrontmatter, parseKitAgent } from './kit.js';
+import { loadKit, parseFrontmatter, parseKitAgent, readSkill } from './kit.js';
 
 const AGENT = `---
 name: implementer
@@ -56,5 +56,19 @@ describe('loadKit', () => {
   it('no kit path or empty kit gives undefined', () => {
     expect(loadKit(undefined)).toBeUndefined();
     expect(loadKit(path.join(os.tmpdir(), 'does-not-exist-kit'))).toBeUndefined();
+  });
+});
+
+describe('readSkill', () => {
+  it('reads <kit>/skills/<name>/SKILL.md for the role; undefined without kit, name or file', () => {
+    const kit = fs.mkdtempSync(path.join(os.tmpdir(), 'kit-skill-'));
+    fs.mkdirSync(path.join(kit, 'skills', 'my-daily'), { recursive: true });
+    fs.writeFileSync(path.join(kit, 'skills', 'my-daily', 'SKILL.md'), '# Daily skill');
+    const cfg = (skillsKit: string | undefined, skills: Record<string, string>) => ({ paths: { skillsKit }, skills }) as never;
+    expect(readSkill(cfg(kit, { daily: 'my-daily' }), 'daily')).toBe('# Daily skill');
+    expect(readSkill(cfg(kit, { daily: 'missing' }), 'daily')).toBeUndefined();
+    expect(readSkill(cfg(kit, {}), 'daily')).toBeUndefined();
+    expect(readSkill(cfg(undefined, { daily: 'my-daily' }), 'daily')).toBeUndefined();
+    fs.rmSync(kit, { recursive: true, force: true });
   });
 });

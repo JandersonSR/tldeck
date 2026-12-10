@@ -10,31 +10,49 @@ import type { Config } from '../config.js';
 import { parseJsonBlock } from '../agents/review.js';
 import { runClaude, type RunEvent, type RunHandle, type RunSpec } from '../agents/claude-runner.js';
 import { ALWAYS_DENIED } from '../agents/context.js';
+import { isProductionBase } from '../agents/dispatcher.js';
+import { taskBranch } from '../agents/task.js';
+import { insideGitTree } from '../agents/worktree.js';
+import { normEmoji } from '../approvals/rules.js';
+import { pick } from '../domain/lang.js';
 import { agentBudgetReason, startOfLocalDay, startOfLocalMonth } from '../agents/limits.js';
 import { deckRoute, makeAlert, type AlertHub } from '../notify/alert-hub.js';
 import { discordChat, titleOf, type ChatMessage, type ChatSource } from '../sources/chat.js';
+import type { GitHubClient } from '../sources/github.js';
 import type { DeckStore } from '../store/store.js';
+import { execCmd } from '../util/exec.js';
+import { readSkill } from '../agents/kit.js';
+import type { OfficeAgentsPort } from './agents-port.js';
 import { effectiveBudget } from './budget.js';
+import { chooseAction, emojisFor, isTerminal, parseThreadReply, renderForwarded, renderStatus, runLink, stateKeyOf } from './coordinator.js';
+import { collectDailyEvidence, confidenceFrom, DAILY_FALLBACK_FORMAT, stripPrefix } from './daily.js';
+import { collectDigestInput, DIGEST_FALLBACK_FORMAT, wrapCode } from './daily-digest.js';
 import { debriefFileName, renderDebrief } from './debrief.js';
 import { OfficeDiscord } from './discord-office.js';
 import { buildDigest, dueDigestSlot } from './digest.js';
 import { chunkForDiscord, filterOutput, officeOutputSchema, OfficeAnswer } from './output.js';
-import { buildOfficePrompt, type QuotedMessage } from './prompt.js';
+import { buildOfficePrompt, type PromptContext, type QuotedMessage } from './prompt.js';
 import { AuditRepo, LedgerRepo, NeedsRepo, StateRepo } from './repos.js';
 import { loadRoster, type Roster } from './roster.js';
 import { routeMessage } from './router.js';
 import { detectInjection } from './sanitize.js';
-import type { AgentCard, LedgerEntry, NeedsItem } from './types.js';
+import type { AgentCard, LedgerDelegation, LedgerEntry, NeedsItem } from './types.js';
 
 type Mask = (s: string) => { text: string; total?: number };
 type Log = Pick<FastifyBaseLogger, 'warn' | 'error'>;
 
 export type OfficeReader = Pick<ChatSource, 'messagesSince'>;
-export type OfficeWriter = Pick<OfficeDiscord, 'me' | 'getMessage' | 'react' | 'startThread' | 'send' | 'sendAsPersona' | 'reactionUsers' | 'editMessage' | 'reactionCounts'>
+export type OfficeWriter = Pick<OfficeDiscord, 'me' | 'getMessage' | 'react' | 'startThread' | 'send' | 'sendAsPersona' | 'reactionUsers' | 'editMessage' | 'reactionCounts' | 'allowThread'>
   & Partial<Pick<OfficeDiscord, 'botRoleIds'>>;
 export type OfficeRun = (spec: RunSpec, onEvent: (e: RunEvent) => void) => RunHandle;
 
-export interface OfficeDeps { reader?: OfficeReader; writer?: OfficeWriter; run?: OfficeRun; now?: () => number }
+export interface OfficeDeps {
+  reader?: OfficeReader; writer?: OfficeWriter; run?: OfficeRun; now?: () => number;
+  /** Lists the owner's PRs for the personal daily; without it the daily has only the git evidence. */
+  gh?: Pick<GitHubClient, 'rest'>;
+  /** Process runner of the personal daily (git); tests inject a fake. */
+  exec?: typeof execCmd;
+}
 
 export type OfficeState = 'on' | 'off' | 'error';
 
@@ -53,7 +71,22 @@ const DAY = 86_400_000;
 const MAX_AGE_MS = DAY;           // older chat messages are never answered
 const FEEDBACK_WINDOW_MS = 72 * 3_600_000;
 const FEEDBACK_EVERY_MS = 60_000;
+const WATCH_DAYS = 7;
 const EMOJI = { seen: '👀', ok: '✅', stop: '🛑', up: '👍', down: '👎' } as const;
+const MAX_CHAT_ITEMS = 10;       // entries looked at per tick for owner reactions and thread replies
+const MAX_NOTES = 4000;
+const PR_URL_RE = /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/;
+const FOLDER_TOKEN_RE = /(?:^|\s)pasta:(\S*)/i;
+const FOLDER_SLUG_RE = /^[\w][\w.-]*$/;
+/** Prefixes of the docs/runbook requests (the deck's agent follows them: files only, nothing is executed). */
+const FILES_PREFIX = {
+  docs: 'Produce documentation and diagrams only (Markdown, HTML and draw.io .drawio files). No application code. Write only inside the current folder.',
+  runbook: 'Produce a step-by-step runbook (PASSO-A-PASSO.md) as a checklist a human executes. Never execute any step and do not run commands. Write only inside the current folder.',
+} as const;
+const withoutAction = (d: LedgerDelegation): LedgerDelegation => { const { action: _a, ...rest } = d; return rest; };
+
+/** What a daily or digest run gets besides the owner's text (see prepareReport). */
+interface Report { mode: 'daily' | 'dailyDigest'; ownerText: string; skill: string; context: PromptContext }
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e)).split('\n')[0]!.slice(0, 300);
 
@@ -64,8 +97,11 @@ export class OfficeService {
   private readonly stateRepo: StateRepo;
   private readonly run: OfficeRun;
   private readonly now: () => number;
+  private readonly gh: Pick<GitHubClient, 'rest'> | undefined;
+  private readonly exec: typeof execCmd | undefined;
   private reader: OfficeReader | undefined;
   private writer: OfficeWriter | undefined;
+  private agentsPort: OfficeAgentsPort | undefined;
   private roster: Roster = { cards: [], errors: [] };
   private state: OfficeState = 'off';
   private reason: string | undefined = 'not started';
@@ -95,6 +131,8 @@ export class OfficeService {
     this.stateRepo = new StateRepo(store);
     this.run = deps.run ?? ((spec, onEvent) => runClaude(spec, onEvent));
     this.now = deps.now ?? Date.now;
+    this.gh = deps.gh;
+    this.exec = deps.exec;
     this.reader = deps.reader;
     this.writer = deps.writer;
   }
@@ -128,6 +166,8 @@ export class OfficeService {
       this.writer ??= new OfficeDiscord(token!, new Set(this.writableChannelIds()));
       this.reader ??= discordChat(token!, this.cfg.discord.guildId);
       await this.ledgerRepo.failOrphans();
+      // The set of writable threads lives in memory: without this, updates of delegated work fail after a restart.
+      for (const e of await this.ledgerRepo.delegatedOpen(500)) if (e.origin.threadId) this.writer.allowThread(e.origin.threadId);
       this.reloadRoster();
       this.botUserId = (await this.writer.me()).id;
       await this.stateRepo.set('bot', { id: this.botUserId });
@@ -149,6 +189,9 @@ export class OfficeService {
     for (const h of this.active) h.cancel();
   }
 
+  /** The deck's agents (built after the office, see app.ts). Without them, cards that delegate fail with a clear reason. */
+  attachAgents(port: OfficeAgentsPort): void { this.agentsPort = port; }
+
   private reloadRoster(): void {
     this.roster = loadRoster(this.o.agentsDir, process.env);
   }
@@ -167,6 +210,9 @@ export class OfficeService {
       this.reloadRoster();
       for (const ch of this.channelIds()) await this.pollChannel(ch).catch(e => this.log.warn({ err: errMsg(e) }, 'office poll failed'));
       this.drain();
+      await this.watchDelegations().catch(e => this.log.warn({ err: errMsg(e) }, 'office delegations failed'));
+      await this.readThreads().catch(e => this.log.warn({ err: errMsg(e) }, 'office thread replies failed'));
+      await this.checkActions().catch(e => this.log.warn({ err: errMsg(e) }, 'office run reactions failed'));
       await this.collectFeedback().catch(e => this.log.warn({ err: errMsg(e) }, 'office feedback failed'));
       await this.maybeDigest().catch(e => this.log.warn({ err: errMsg(e) }, 'office digest failed'));
       await this.maybePrune().catch(e => this.log.warn({ err: errMsg(e) }, 'office prune failed'));
@@ -216,7 +262,7 @@ export class OfficeService {
     const entry = await this.ledgerRepo.create({
       agentId, level: card.level,
       origin: { provider: 'discord', channelId: m.channelId, messageId: m.id, url: m.url },
-      authorId: m.authorId, titleMasked: this.mask(titleOf(text)).text, requestMasked: this.mask(text).text,
+      authorId: m.authorId, repo: decision.action === 'run' ? decision.repo : undefined, titleMasked: this.mask(titleOf(text)).text, requestMasked: this.mask(text).text,
       status: decision.action === 'paused' ? 'refused' : 'queued', refusal: decision.action === 'paused' ? 'paused' : undefined,
       model: card.budget.model, tools: [], denied: [], costUsd: 0, durationMs: 0, turns: 0, outputHash: '', replyIds: [], feedback: null,
       maskedCount: this.mask(text).total ?? 0, createdAt: new Date(this.now()),
@@ -291,9 +337,30 @@ export class OfficeService {
       return;
     }
 
+    // 2b. cards that hand the work to the deck's agents
+    if (card.executor !== 'answer' && card.executor !== 'daily' && card.executor !== 'dailyDigest') {
+      await this.delegate(entry, card, msg, quoted);
+      return;
+    }
+
     // 3. run
     await this.ledgerRepo.update(entry._id, { status: 'running', startedAt: new Date(nowMs) });
-    const spec = this.buildSpec(card, entry, quoted);
+    let report: Report | undefined;
+    if (card.executor !== 'answer') {
+      try {
+        const prepared = await this.prepareReport(card, entry, nowMs);
+        if ('direct' in prepared) {
+          await this.answer(entry, card, msg, { answer: prepared.direct, confidence: 'high', andon: { raised: false } },
+            { tools: [], denied: [], costUsd: 0, durationMs: 0, turns: 0 });
+          return;
+        }
+        report = prepared;
+      } catch (e) {
+        await this.fail(entry, msg, errMsg(e));
+        return;
+      }
+    }
+    const spec = this.buildSpec(card, entry, quoted, report);
     if ('error' in spec) {
       await this.fail(entry, msg, spec.error);
       return;
@@ -321,12 +388,40 @@ export class OfficeService {
       await this.fail(entry, msg, parsed.error);
       return;
     }
-    await this.answer(entry, card, msg, parsed.value, meta);
+    await this.answer(entry, card, msg, parsed.value, meta, { code: !!report });
   }
 
-  private buildSpec(card: AgentCard, entry: LedgerEntry, quoted: QuotedMessage[]): RunSpec | { error: string } {
-    const { prompt, appendSystemPrompt } = buildOfficePrompt({ card, ownerText: entry.requestMasked, quoted, lang: this.cfg.contentLang });
-    const servers = Object.keys(card.tools.mcp);
+  /**
+   * Daily and digest cards: the code gathers the data (the model has no tools). Never asks the owner: a daily without a given
+   * confidence goes out with `?/5`, a digest without input is answered right away without calling the model.
+   */
+  private async prepareReport(card: AgentCard, entry: LedgerEntry, nowMs: number): Promise<Report | { direct: string }> {
+    const lang = this.cfg.contentLang;
+    const request = stripPrefix(entry.requestMasked, card.triggers.prefixes);
+    if (card.executor === 'daily') {
+      const evidence = await collectDailyEvidence(this.cfg, { exec: this.exec, gh: this.gh, now: nowMs, mask: this.mask });
+      const confidence = confidenceFrom(request);
+      return {
+        mode: 'daily', ownerText: request || '(daily)', skill: readSkill(this.cfg, 'daily') ?? DAILY_FALLBACK_FORMAT,
+        context: { trusted: true, text: `${evidence}\n\n${confidence ? `Confiança informada pelo dono: ${confidence}/5` : 'Confiança informada pelo dono: (não informada)'}` },
+      };
+    }
+    const input = await collectDigestInput({ text: request, reader: this.reader!, cfg: this.cfg, now: nowMs, mask: this.mask });
+    if (!input) return { direct: pick(lang, 'No daily in the channel today and nothing pasted.', 'Nenhuma daily hoje no canal e nada colado.') };
+    return {
+      mode: 'dailyDigest', ownerText: input.source === 'pasted' ? '(the dailies are in the input)' : request || '(digest)',
+      skill: readSkill(this.cfg, 'dailyDigest') ?? DIGEST_FALLBACK_FORMAT, context: { trusted: false, text: input.text, source: input.source },
+    };
+  }
+
+  private buildSpec(card: AgentCard, entry: LedgerEntry, quoted: QuotedMessage[], report?: Report): RunSpec | { error: string } {
+    const { prompt, appendSystemPrompt } = buildOfficePrompt({
+      card, ownerText: report?.ownerText ?? entry.requestMasked, quoted, lang: this.cfg.contentLang,
+      ...(report ? { context: report.context, skill: report.skill, mode: report.mode } : {}),
+    });
+    // Report cards have no tools at all (the code gathered the data), whatever the card says.
+    const tools = report ? { builtin: [] as string[], mcp: {} as AgentCard['tools']['mcp'] } : card.tools;
+    const servers = Object.keys(tools.mcp);
     let mcpConfig: Record<string, unknown> | undefined;
     if (servers.length) {
       try {
@@ -336,15 +431,15 @@ export class OfficeService {
         return { error: 'MCP config is missing or invalid (OFFICE_MCP_CONFIG)' };
       }
     }
-    const allowedTools = [...card.tools.builtin];
+    const allowedTools = [...tools.builtin];
     const disallowedTools = [...ALWAYS_DENIED];
-    for (const [srv, t] of Object.entries(card.tools.mcp)) {
+    for (const [srv, t] of Object.entries(tools.mcp)) {
       for (const a of t.allow) allowedTools.push(`mcp__${srv}__${a}`);
       for (const d of t.deny) disallowedTools.push(`mcp__${srv}__${d}`);
     }
     return {
       prompt, appendSystemPrompt, cwd: path.join(os.homedir(), '.agent-board', 'office', card.id), model: card.budget.model,
-      tools: card.tools.builtin, allowedTools, disallowedTools, mcpConfig, jsonSchema: officeOutputSchema,
+      tools: tools.builtin, allowedTools, disallowedTools, mcpConfig, jsonSchema: officeOutputSchema,
       timeoutMs: card.budget.timeoutMin * 60_000, envAllowlist: card.credentials, keepApiKey: this.o.engine === 'api',
     };
   }
@@ -368,11 +463,330 @@ export class OfficeService {
     return this.o.personaWebhooks.find(w => roles.has(w.role))?.url;
   }
 
+  /** Posts in the thread as the card (persona webhook when configured) or as the bot. Returns the message id. */
+  private async postInThread(card: AgentCard, channelId: string, threadId: string, text: string): Promise<string> {
+    const webhook = this.personaWebhook(card, channelId);
+    const sent = webhook
+      ? await this.writer!.sendAsPersona(webhook, threadId, { content: text, username: card.name, ...(card.persona.avatar ? { avatarUrl: card.persona.avatar } : {}) })
+      : await this.writer!.send(threadId, text);
+    return sent.id;
+  }
+
+  // ---------- delegation to the deck's agents ----------
+
+  /** The office does not execute: it creates a request for the deck's agents and reports back in a thread. */
+  private async delegate(entry: LedgerEntry, card: AgentCard, msg: { channelId: string; id: string }, quoted: QuotedMessage[]): Promise<void> {
+    const port = this.agentsPort;
+    if (!port) return this.fail(entry, msg, 'agents are not available');
+    const executor = card.executor;
+    if (executor === 'answer' || executor === 'daily' || executor === 'dailyDigest') return this.fail(entry, msg, `executor "${executor}" does not delegate`);
+    let prUrl: string | undefined;
+    let files: { targetDir: string; text: string } | undefined;
+    if (executor === 'task' || executor === 'docs' || executor === 'runbook') {
+      // For docs/runbook `repo:` is only a context repo (read, never written).
+      if (entry.repo && !port.resolveRepoPath(entry.repo)) return this.fail(entry, msg, `repo ${entry.repo} not found under REPOS_ROOT or REPOS`);
+    }
+    if (executor === 'docs' || executor === 'runbook') {
+      const token = FOLDER_TOKEN_RE.exec(entry.requestMasked)?.[1];
+      if (token !== undefined && (!FOLDER_SLUG_RE.test(token) || token.includes('..'))) return this.fail(entry, msg, 'invalid pasta: use letters, digits, "-", "_" and "." (no "..")');
+      const slug = token ?? `${taskBranch(0, entry.titleMasked).replace(/^agent\/0-?/, '') || executor}-${new Date(this.now()).toISOString().slice(0, 10)}`;
+      const targetDir = path.join(this.o.outputDir, executor === 'docs' ? 'docs' : 'runbooks', slug);
+      if (insideGitTree(targetDir)) return this.fail(entry, msg, 'OFFICE_OUTPUT_DIR is inside a git repository: set a private folder outside git');
+      files = { targetDir, text: stripPrefix(entry.requestMasked, card.triggers.prefixes).replace(new RegExp(FOLDER_TOKEN_RE.source, 'gi'), ' ').replace(/[ \t]+/g, ' ').trim() };
+    } else if (executor === 'review') {
+      prUrl = PR_URL_RE.exec(entry.requestMasked)?.[0];
+      if (!prUrl) return this.fail(entry, msg, 'give the PR URL');
+    }
+    try {
+      // Thread first: if it cannot be created nothing is left running with nobody to report to.
+      const threadId = await this.writer!.startThread(msg.channelId, msg.id, entry.titleMasked || card.name);
+      const now = new Date(this.now());
+      // A review has no request: the run starts right away and is watched by its id. The PENDING review on GitHub stays a click in the deck.
+      const handle: { requestId?: string; runId?: string } = executor === 'review'
+        ? { runId: (await port.startReview({ prUrl: prUrl! })).id }
+        : files ? {
+          // Triage is already done (no model, no repo choice) and the plan is auto-approved: the deck's agent writes into the private folder.
+          requestId: await port.createRequest({
+            source: { kind: 'chat', provider: 'discord', channelId: entry.origin.channelId, messageId: entry.origin.messageId, url: entry.origin.url },
+            sourceKey: `chat:${entry.origin.messageId}`,
+            title: entry.titleMasked,
+            body: quoted.map(q => `${q.author ?? ''}: ${q.text}`).join('\n\n'),
+            userPrompt: `${FILES_PREFIX[executor as 'docs' | 'runbook']}\n\n${files.text || entry.titleMasked}`,
+            answers: [],
+            contextRepo: entry.repo,
+            userPriority: false,
+            autoApprovePlan: true,
+            status: 'queued',
+            triage: { executable: true, repo: null, flow: 'docs', risk: 'low', priority: 3, acceptance: [], question: null },
+            mode: 'docs',
+            targetDir: files.targetDir,
+            origin: { ledgerId: entry._id },
+            createdAt: now,
+            updatedAt: now,
+          }),
+        }
+        : {
+          requestId: await port.createRequest({
+            source: { kind: 'chat', provider: 'discord', channelId: entry.origin.channelId, messageId: entry.origin.messageId, url: entry.origin.url },
+            sourceKey: `chat:${entry.origin.messageId}`,
+            title: entry.titleMasked,
+            body: quoted.map(q => `${q.author ?? ''}: ${q.text}`).join('\n\n'),
+            userPrompt: entry.requestMasked,
+            answers: [],
+            repoHint: entry.repo,
+            userPriority: false,
+            autoApprovePlan: false,
+            status: 'triaging',
+            origin: { ledgerId: entry._id },
+            createdAt: now,
+            updatedAt: now,
+          }),
+        };
+      const first = await this.postInThread(card, msg.channelId, threadId, renderForwarded({ card, repo: entry.repo, pr: prUrl, folder: files?.targetDir, lang: this.cfg.contentLang, port: this.cfg.port }));
+      await this.ledgerRepo.update(entry._id, {
+        status: 'delegated', origin: { ...entry.origin, threadId }, replyIds: [first],
+        delegation: { executor, ...handle, posted: [], watchUntil: new Date(now.getTime() + WATCH_DAYS * DAY) },
+      });
+      await this.audit.append({ agentId: card.id, ledgerId: entry._id, kind: 'delegated', actor: 'system', detail: `${card.executor}: ${entry.titleMasked}` });
+    } catch (e) {
+      await this.fail(entry, msg, `could not delegate: ${errMsg(e)}`);
+    }
+  }
+
+  /** Reports each new state of the delegated work once in its thread; retried on the next tick when the post fails. */
+  private async watchDelegations(): Promise<void> {
+    const port = this.agentsPort;
+    if (!port) return;
+    for (const e of await this.ledgerRepo.delegatedOpen(50)) {
+      const d = e.delegation;
+      if (!d) continue;
+      const nowMs = this.now();
+      if (nowMs > new Date(d.watchUntil).getTime()) {
+        await this.ledgerRepo.update(e._id, { status: 'answered', endedAt: new Date(nowMs) });
+        continue;
+      }
+      const req = d.requestId ? await port.getRequest(d.requestId).catch(() => null) : null;
+      const runId = d.runId ?? req?.runId;
+      const run = runId ? await port.getRun(runId).catch(() => null) : null;
+      let delegation = d;
+      if (runId !== d.runId) {
+        delegation = { ...d, runId };
+        await this.ledgerRepo.update(e._id, { delegation });
+      }
+      const key = stateKeyOf(req, run);
+      if (!key || d.posted.includes(key)) continue;
+      const card = this.roster.cards.find(c => c.id === e.agentId);
+      const threadId = e.origin.threadId;
+      if (!card || !threadId) continue;
+      // docs/runbook: the deck already approved the plan; when it is ready the files are copied to the private folder (once) and the next state is posted.
+      if (key === 'ready' && (d.executor === 'docs' || d.executor === 'runbook')) {
+        await this.applyFiles(port, e, d, card, threadId, runId, run);
+        continue;
+      }
+      // Owner reactions: only on work of the 'task' executor; never offered on no-LLM-trace repos, non-git workspaces or production bases.
+      const task = run?.task;
+      const chatOn = this.o.runReactions && d.executor === 'task';
+      const prodBase = !!task && isProductionBase(task.base, this.cfg.deploy.prodBranches);
+      const offer: 'approve' | 'open_pr' | undefined = !chatOn || !task ? undefined
+        : key === 'awaiting_approval' && task.plan ? 'approve'
+        : key === 'ready' && !task.noLlmTrace && !task.copyOf && (task.workspace ?? 'git') === 'git' && !prodBase ? 'open_pr'
+        : undefined;
+      const text = renderStatus(key, {
+        title: e.titleMasked, card, req, run, runId, lang: this.cfg.contentLang, port: this.cfg.port, mask: this.mask, reactions: chatOn, prodBase,
+      });
+      try {
+        // A message that offers an action is posted by the bot itself (never through a persona webhook): reactions count only on it.
+        const id = offer ? (await this.writer!.send(threadId, text)).id : await this.postInThread(card, e.origin.channelId, threadId, text);
+        delegation = { ...withoutAction(delegation), posted: [...d.posted, key], ...(offer ? { action: { kind: offer, messageId: id } } : {}) };
+        const patch: Partial<Omit<LedgerEntry, '_id'>> = { delegation, replyIds: [...e.replyIds, id] };
+        if (isTerminal(key, run)) {
+          const bad = ['failed', 'discarded', 'timeout', 'cancelled'].includes(key);
+          Object.assign(patch, { status: bad ? 'failed' : 'answered', endedAt: new Date(nowMs), ...(bad ? { error: this.mask(text).text.slice(0, 300) } : {}) });
+          await this.react({ channelId: e.origin.channelId, id: e.origin.messageId }, bad ? EMOJI.stop : EMOJI.ok);
+          if (key === 'failed') {
+            await this.needsRepo.create({ kind: 'andon', agentId: e.agentId, ledgerId: e._id, title: e.titleMasked, detail: this.mask(run?.task?.error ?? run?.result?.error ?? req?.error ?? 'delegated work failed').text.slice(0, 300), link: e.origin.url });
+          }
+        }
+        await this.ledgerRepo.update(e._id, patch);
+        await this.audit.append({ agentId: e.agentId, ledgerId: e._id, kind: `delegation_${key.split(':')[0]}`, actor: 'system', detail: e.titleMasked });
+        if (offer) for (const emoji of emojisFor(offer)) await this.react({ channelId: threadId, id }, emoji);
+      } catch (err) {
+        this.log.warn({ err: errMsg(err) }, 'office could not report delegated work');
+      }
+    }
+  }
+
+  /**
+   * docs/runbook run finished: copies the files to the private output folder, once (recorded BEFORE the effect), with a backup of what
+   * is overwritten. Only files are copied; nothing generated is ever executed. The thread gets the path, never the file.
+   */
+  private async applyFiles(port: OfficeAgentsPort, e: LedgerEntry, d: LedgerDelegation, card: AgentCard, threadId: string, runId: string | undefined, run: Awaited<ReturnType<OfficeAgentsPort['getRun']>>): Promise<void> {
+    const key = `apply:${runId}`;
+    if (!runId || (d.acted ?? []).includes(key)) return;
+    await this.ledgerRepo.update(e._id, { delegation: { ...d, acted: [...(d.acted ?? []), key] } });
+    try {
+      const target = run?.task?.targetPath;
+      const inside = !!target && path.resolve(target).startsWith(path.resolve(this.o.outputDir) + path.sep);
+      if (!inside) throw new Error('the target folder is not inside OFFICE_OUTPUT_DIR');
+      await port.applyToFolder(runId);
+      await this.audit.append({ agentId: e.agentId, ledgerId: e._id, kind: 'delegation_apply', actor: 'system', detail: e.titleMasked });
+    } catch (err) {
+      const text = `🛑 ${pick(this.cfg.contentLang, 'Could not copy the files to the output folder', 'Não consegui copiar os arquivos para a pasta de saída')}: ${this.mask(errMsg(err)).text}. Deck: ${runLink(this.cfg.port, runId)}`;
+      try {
+        const id = await this.postInThread(card, e.origin.channelId, threadId, text);
+        await this.ledgerRepo.update(e._id, { status: 'failed', endedAt: new Date(this.now()), error: text.slice(0, 300), replyIds: [...e.replyIds, id] });
+        await this.react({ channelId: e.origin.channelId, id: e.origin.messageId }, EMOJI.stop);
+        await this.needsRepo.create({ kind: 'andon', agentId: e.agentId, ledgerId: e._id, title: e.titleMasked, detail: text.slice(0, 300), link: e.origin.url });
+      } catch (postErr) {
+        this.log.warn({ err: errMsg(postErr) }, 'office could not report delegated work');
+      }
+    }
+  }
+
+  /** Adds a line to one of the bot's own messages (best effort). */
+  private async noteOn(threadId: string, messageId: string, note: string): Promise<void> {
+    try {
+      const m = await this.writer!.getMessage(threadId, messageId);
+      await this.writer!.editMessage(threadId, messageId, `${m.content}\n— ${note}`.slice(0, 2000));
+    } catch (e) {
+      this.log.warn({ err: errMsg(e) }, 'office could not edit its message');
+    }
+  }
+
+  /**
+   * Replies of the owner in the thread of delegated work: an answer to the triage question (`repo:<name>` names the repository)
+   * or a note that goes with the plan approval. Only the owner counts; text goes through the mask and the injection detector.
+   */
+  private async readThreads(): Promise<void> {
+    const port = this.agentsPort;
+    const owner = this.o.ownerId;
+    if (!port || !owner || !this.o.runReactions) return;
+    let n = 0;
+    for (const e of await this.ledgerRepo.delegatedOpen(50)) {
+      const d = e.delegation;
+      const threadId = e.origin.threadId;
+      if (!d || !threadId || d.executor !== 'task') continue;
+      const req = d.requestId ? await port.getRequest(d.requestId).catch(() => null) : null;
+      const runId = d.runId ?? req?.runId;
+      const run = runId ? await port.getRun(runId).catch(() => null) : null;
+      const waitingInput = !run && req?.status === 'needs_input';
+      const waitingPlan = run?.task?.phase === 'awaiting_approval';
+      if (!waitingInput && !waitingPlan) continue;
+      if (++n > MAX_CHAT_ITEMS) break;
+      try {
+        const since = d.threadReadMs ?? new Date(e.createdAt).getTime();
+        const msgs = (await this.reader!.messagesSince(threadId, since, 50)).filter(m => m.authorId === owner && !m.isBot);
+        if (!msgs.length) continue;
+        const readMs = Math.max(...msgs.map(m => Date.parse(m.at) || this.now())) + 1;
+        let delegation: LedgerDelegation = { ...d, threadReadMs: readMs };
+        const texts: string[] = [];
+        let repo: string | undefined;
+        for (const m of msgs) {
+          const masked = this.mask(m.text).text.trim();
+          if (!masked) continue;
+          if (detectInjection(masked).flagged) {
+            const card = this.roster.cards.find(c => c.id === e.agentId);
+            if (card) await this.postInThread(card, e.origin.channelId, threadId, `🛑 ${pick(this.cfg.contentLang, 'text ignored (possible prompt injection)', 'texto ignorado (possível prompt injection)')}`)
+              .catch(err => this.log.warn({ err: errMsg(err) }, 'office could not post in the thread'));
+            continue;
+          }
+          const parsed = parseThreadReply(masked);
+          if (parsed.repo) repo = parsed.repo;
+          if (parsed.text) texts.push(parsed.text);
+        }
+        if (waitingInput && (texts.length || repo)) {
+          // Same as the deck's PATCH /api/agent-requests/:id; a request that left needs_input meanwhile answers false.
+          await port.answerRequest(d.requestId!, { answer: texts.join('\n').slice(0, 4000) || undefined, repoHint: repo });
+          await this.audit.append({ agentId: e.agentId, ledgerId: e._id, kind: 'chat_answer', actor: 'owner', detail: e.titleMasked });
+        } else if (waitingPlan && texts.length) {
+          delegation = { ...delegation, notes: [...(d.notes ?? []), ...texts] };
+        }
+        await this.ledgerRepo.update(e._id, { delegation });
+      } catch (err) {
+        this.log.warn({ err: errMsg(err) }, 'office could not read the thread');
+      }
+    }
+  }
+
+  /**
+   * Owner reactions on the bot's message of a delegated work: ✅ approve the plan, 🗑️ discard, 🚀 open the DRAFT PR.
+   * Recorded BEFORE the effect (a second tick does nothing) and the run phase is checked again right before acting.
+   * Never merges; never opens a PR on a no-LLM-trace repo, a non-git workspace or a production base.
+   */
+  private async checkActions(): Promise<void> {
+    const port = this.agentsPort;
+    const owner = this.o.ownerId;
+    if (!port || !owner || !this.o.runReactions) return;
+    let n = 0;
+    for (const e of await this.ledgerRepo.delegatedOpen(50)) {
+      if (!e.delegation?.action || !e.origin.threadId) continue;
+      if (++n > MAX_CHAT_ITEMS) break;
+      try { await this.checkAction(port, owner, e, e.delegation, e.origin.threadId); } catch (err) { this.log.warn({ err: errMsg(err) }, 'office could not check reactions'); }
+    }
+  }
+
+  private async checkAction(port: OfficeAgentsPort, owner: string, e: LedgerEntry, d0: LedgerDelegation, threadId: string): Promise<void> {
+    const w = this.writer!;
+    const { kind, messageId } = d0.action!;
+    const runId = d0.runId;
+    if (!runId) return;
+    let d = d0;
+    const save = async (next: LedgerDelegation) => { d = next; await this.ledgerRepo.update(e._id, { delegation: next }); };
+
+    // Only the owner counts: the bot's own reaction and anyone else's are ignored (count > 1 means someone besides the bot).
+    const wanted = emojisFor(kind).map(normEmoji);
+    const reacted = new Set<string>();
+    for (const r of await w.reactionCounts(threadId, messageId)) {
+      if (!wanted.includes(normEmoji(r.emoji)) || r.count <= 1) continue;
+      if ((await w.reactionUsers(threadId, messageId, r.emoji)).includes(owner)) reacted.add(normEmoji(r.emoji));
+    }
+    const act = chooseAction(kind, reacted);
+    if (!act) return;
+    const acted = d.acted ?? [];
+    if (act === 'ambiguous') {
+      const key = `ambiguous:${kind}:${runId}`;
+      if (acted.includes(key)) return;
+      await save({ ...d, acted: [...acted, key] });
+      await this.noteOn(threadId, messageId, pick(this.cfg.contentLang, 'keep only one reaction', 'mantenha só uma reação'));
+      return;
+    }
+    const key = `${act}:${runId}`;
+    if (acted.includes(key)) return;
+
+    // The run may have moved on (approved in the deck, PR opened...): then the reaction means nothing.
+    const t = (await port.getRun(runId).catch(() => null))?.task;
+    const phase = kind === 'approve' ? 'awaiting_approval' : 'ready';
+    const blocked = act === 'open_pr' && !!t && (t.noLlmTrace || !!t.copyOf || (t.workspace ?? 'git') !== 'git'
+      || isProductionBase(t.base, this.cfg.deploy.prodBranches) || port.isNoLlmTrace(t.repo, t.repoPath));
+    if (!t || t.phase !== phase || blocked) { await save(withoutAction(d)); return; }
+
+    await save({ ...d, acted: [...acted, key] });
+    await this.audit.append({ agentId: e.agentId, ledgerId: e._id, kind: `chat_${act}`, actor: 'owner', detail: e.titleMasked });
+    try {
+      if (act === 'approve') await port.approveTask(runId, (d.notes ?? []).join('\n\n').slice(0, MAX_NOTES) || undefined);
+      else if (act === 'discard') await port.discardTask(runId);
+      else await port.openTaskPr(runId);
+      await save({ ...withoutAction(d), ...(act === 'approve' ? { notes: [] } : {}) });
+      await this.noteOn(threadId, messageId, `${act} ${pick(this.cfg.contentLang, 'by the owner at', 'pelo dono às')} ${new Date(this.now()).toISOString().slice(11, 16)} UTC`);
+    } catch (err) {
+      if ((err as { statusCode?: number }).statusCode === 429) {
+        await save({ ...d, acted }); // concurrency limit: try again on the next tick
+        return;
+      }
+      await save(withoutAction(d));
+      const card = this.roster.cards.find(c => c.id === e.agentId);
+      const text = `🛑 ${this.mask(errMsg(err)).text}`;
+      if (card) await this.postInThread(card, e.origin.channelId, threadId, text).catch(x => this.log.warn({ err: errMsg(x) }, 'office could not post in the thread'));
+    }
+  }
+
   private async answer(
     entry: LedgerEntry, card: AgentCard, msg: { channelId: string; id: string }, ans: OfficeAnswer,
     meta: { tools: string[]; denied: string[]; costUsd: number; durationMs: number; turns: number },
+    opts: { code?: boolean } = {},
   ): Promise<void> {
-    const raw = ans.sources?.length ? `${ans.answer}\n\n${ans.sources.map(s => `- ${s}`).join('\n')}` : ans.answer;
+    // code: a report (daily, digest) goes out inside ```md fences, without the sources list.
+    const raw = !opts.code && ans.sources?.length ? `${ans.answer}\n\n${ans.sources.map(s => `- ${s}`).join('\n')}` : ans.answer;
     const text = filterOutput(raw, { allowedLinks: card.data.allowedLinks, mask: this.mask });
     const andon = ans.andon.raised;
     const reason = andon ? this.mask(ans.andon.reason ?? 'the agent raised the andon cord').text.slice(0, 300) : undefined;
@@ -381,7 +795,7 @@ export class OfficeService {
     try {
       threadId = await this.writer!.startThread(msg.channelId, msg.id, entry.titleMasked || card.name);
       const webhook = this.personaWebhook(card, msg.channelId);
-      for (const chunk of chunkForDiscord(text || '(empty answer)')) {
+      for (const chunk of opts.code ? wrapCode(text || '(empty answer)') : chunkForDiscord(text || '(empty answer)')) {
         const sent = webhook
           ? await this.writer!.sendAsPersona(webhook, threadId, { content: chunk, username: card.name, ...(card.persona.avatar ? { avatarUrl: card.persona.avatar } : {}) })
           : await this.writer!.send(threadId, chunk);

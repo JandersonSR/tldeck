@@ -107,7 +107,7 @@ export class ReviewService {
     }
     // Findings the Tech Lead discarded do not go to GitHub.
     const kept = keptFindingIndexes(review.findings.length, run.findingDecisions);
-    const pending = buildPendingReview({ ...review, findings: kept.map(i => review.findings[i]!) }, files, this.ctx.cfg.contentLang);
+    const pending = buildPendingReview({ ...review, findings: kept.map(i => review.findings[i]!) }, files, this.ctx.cfg.contentLang, { plainHeader: this.ctx.isNoLlmTrace(`${pr.owner}/${pr.repo}`) });
     try {
       await this.ctx.gh.rest('POST', `${base}/reviews`, z.object({ id: z.number() }).passthrough(), {
         commit_id: head.head.sha, body: pending.body, comments: pending.comments, // sem "event" = PENDING

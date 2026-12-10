@@ -21,6 +21,7 @@ import { claudeAgentsRoutes } from './routes/claude-agents.js';
 import { infraRoutes } from './routes/infra.js';
 import { InfraService } from './infra/service.js';
 import { officeRoutes } from './routes/office.js';
+import { officeAgentsPort } from './office/agents-port.js';
 import { OfficeService } from './office/service.js';
 import { ClaudeAgents, DemoClaudeAgents } from './sources/claude-agents.js';
 import { peopleRoutes } from './routes/people.js';
@@ -120,7 +121,7 @@ export async function buildApp({ config, store = new DeckStore(config.mongo), se
     channels: config.demo.on ? {} : { os: createOsToast(config, app.log), ntfy: createNtfy(config.activities.ntfy, app.log, config.port) },
   });
   await app.register(alertsRoutes, { config, hub });
-  const office = new OfficeService(config, store, mask, app.log, hub);
+  const office = new OfficeService(config, store, mask, app.log, hub, { gh });
   await app.register(officeRoutes, { office });
   const notifier = new ActivityNotifier(config, store, app.log, hub);
   const views = new RequestViews(new RequestsRepo(store), new RunsRepo(store));
@@ -156,6 +157,7 @@ export async function buildApp({ config, store = new DeckStore(config.mongo), se
   const agents = new AgentService(config, store, gh, featMaps, mask, app.log);
   await app.register(runsRoutes, { agents });
   const dispatcher = agents.createDispatcher(hub);
+  office.attachAgents(officeAgentsPort(agents, dispatcher));
   await app.register(agentRequestsRoutes, { store, mask, requests: agents.requests, runs: agents.runsRepo, views, tasks: agents.tasks, dispatcher });
   await app.register(peopleRoutes, { gh, org: config.github.org });
   if (startSync) app.addHook('onReady', async () => { await agents.init().catch(() => undefined); });

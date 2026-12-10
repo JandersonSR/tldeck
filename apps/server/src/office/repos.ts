@@ -42,6 +42,11 @@ export class LedgerRepo {
     return (await this.col.find({ status: 'queued' }).sort({ createdAt: 1 }).toArray()) as unknown as LedgerEntry[];
   }
 
+  /** Entries handed to the deck's agents, oldest first (the office watches them until they end). */
+  async delegatedOpen(limit = 50): Promise<LedgerEntry[]> {
+    return (await this.col.find({ status: 'delegated' }).sort({ createdAt: 1 }).limit(limit).toArray()) as unknown as LedgerEntry[];
+  }
+
   /** Runs left 'running' by a previous process can never finish: mark them failed. */
   async failOrphans(): Promise<number> {
     const r = await this.col.updateMany({ status: 'running' }, { $set: { status: 'failed', error: 'interrupted by restart', endedAt: new Date() } });

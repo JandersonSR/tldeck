@@ -110,7 +110,7 @@ const SEV_LABEL: Record<z.infer<typeof Severity>, string> = { blocker: '🔴 blo
 export interface PendingReview { body: string; comments: Array<{ path: string; line: number; side: 'RIGHT'; body: string }>; unanchored: number }
 
 /** Builds the PENDING review: findings with a valid line become line comments; the rest go in the body. */
-export function buildPendingReview(result: ReviewResultT, files: Array<{ filename: string; patch?: string | undefined }>, lang: ContentLang = 'en'): PendingReview {
+export function buildPendingReview(result: ReviewResultT, files: Array<{ filename: string; patch?: string | undefined }>, lang: ContentLang = 'en', opts: { plainHeader?: boolean } = {}): PendingReview {
   const L = (en: string, pt: string) => pick(lang, en, pt);
   const lines = new Map(files.map(f => [f.filename, commentableLines(f.patch)]));
   const comments: PendingReview['comments'] = [];
@@ -121,7 +121,7 @@ export function buildPendingReview(result: ReviewResultT, files: Array<{ filenam
     else loose.push(`- ${SEV_LABEL[f.severity]} ${f.path ? `\`${f.path}${f.line ? `:${f.line}` : ''}\` ` : ''}— **${f.title}**: ${f.body}`);
   }
   const body = [
-    `**${L('Automatic pre-review (agent)', 'Pré-review automática (agente)')}** — ${L('confidence', 'confiança')} ${result.confidence}% · ${L('ready for production', 'pronto para produção')}: ${result.readyForProd ? L('YES', 'SIM') : L('NO', 'NÃO')}`,
+    `**${opts.plainHeader ? L('Pre-review', 'Pré-review') : L('Automatic pre-review (agent)', 'Pré-review automática (agente)')}** — ${L('confidence', 'confiança')} ${result.confidence}% · ${L('ready for production', 'pronto para produção')}: ${result.readyForProd ? L('YES', 'SIM') : L('NO', 'NÃO')}`,
     result.summary,
     result.blockers.length ? `**${L('Blockers', 'Bloqueadores')}**\n${result.blockers.map(b => `- ${b}`).join('\n')}` : '',
     result.risks.length ? `**${L('Risks', 'Riscos')}**\n${result.risks.map(r => `- ${r}`).join('\n')}` : '',

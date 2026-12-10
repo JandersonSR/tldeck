@@ -4,7 +4,10 @@ import { toast } from 'sonner';
 import { api, ApiError } from '@/lib/api';
 import { t } from '@/lib/i18n';
 
-export type RequestSource = { kind: 'issue'; url: string } | { kind: 'activity'; id: string };
+export type RequestSource =
+  | { kind: 'issue'; url: string }
+  | { kind: 'activity'; id: string }
+  | { kind: 'chat'; provider: 'discord'; channelId: string; messageId: string; url: string };
 export type RequestStatus = 'triaging' | 'needs_input' | 'queued' | 'dispatched' | 'cancelled' | 'failed';
 export interface Triage {
   executable: boolean; repo: string | null;

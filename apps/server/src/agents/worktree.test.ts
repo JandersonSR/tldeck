@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { commitLeftovers, commitsAhead, createScratch, detectWorkspace, diffNameStatus, listCopyFiles, planApply } from './worktree.js';
+import { backupThenCopy, commitLeftovers, commitsAhead, createRepoCopy, createScratch, detectWorkspace, diffNameStatus, insideGitTree, listCopyFiles, planApply, writeCopyPatch } from './worktree.js';
 
 const dirs: string[] = [];
 const tmp = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'tldeck-wt-')); dirs.push(d); return d; };
@@ -110,5 +110,81 @@ describe('planApply', () => {
 
   it('an empty diff plans nothing', () => {
     expect(planApply('', target)).toEqual({ copy: [], skippedDeletes: [] });
+  });
+});
+
+describe('createRepoCopy + writeCopyPatch', () => {
+  const mkRepo = () => {
+    const repo = tmp();
+    git(repo, 'init', '-q');
+    write(repo, 'a.txt', 'one\n');
+    write(repo, 'sub/b.txt', 'b\n');
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'first');
+    return repo;
+  };
+  const snapshot = (repo: string) => [git(repo, 'status', '--porcelain'), git(repo, 'branch', '-a'), git(repo, 'worktree', 'list'), git(repo, 'rev-parse', 'HEAD')].join('\n---\n');
+
+  it('copies the files, has no remote and leaves the official clone untouched', async () => {
+    const repo = mkRepo();
+    const before = snapshot(repo);
+    const dir = path.join(tmp(), 'copy');
+    const { base, sha } = await createRepoCopy(repo, dir, 'HEAD');
+    expect(sha).toBe(git(repo, 'rev-parse', 'HEAD'));
+    expect(base).toMatch(/^[0-9a-f]{40}$/);
+    expect(fs.readFileSync(path.join(dir, 'a.txt'), 'utf8').trim()).toBe('one');
+    expect(fs.existsSync(path.join(dir, 'sub', 'b.txt'))).toBe(true);
+    expect(git(dir, 'remote')).toBe('');
+    expect(fs.existsSync(`${dir}.tar`)).toBe(false);
+    expect(snapshot(repo)).toBe(before);
+    await expect(createRepoCopy(repo, dir, 'HEAD')).rejects.toMatchObject({ statusCode: 409 });
+  });
+
+  it('the patch carries a.txt and not the trace files, and applies to a clean clone', async () => {
+    const repo = mkRepo();
+    const dir = path.join(tmp(), 'copy');
+    const { base } = await createRepoCopy(repo, dir, 'HEAD');
+    write(dir, 'a.txt', 'one\ntwo\n');
+    write(dir, 'CLAUDE.md', '# notes\n');
+    write(dir, '.claude/x.json', '{}');
+    git(dir, 'add', '-A');
+    git(dir, 'commit', '-q', '-m', 'work');
+    const out = `${dir}.patch`;
+    const p = await writeCopyPatch(dir, base, out);
+    const patch = fs.readFileSync(out, 'utf8');
+    expect(patch).toContain('a/a.txt');
+    expect(patch).not.toMatch(/CLAUDE\.md|\.claude/);
+    expect(p.files).toEqual(['a.txt']);
+    const clean = tmp();
+    git(clean, 'clone', '-q', repo, '.');
+    git(clean, 'apply', '--check', out);
+  });
+});
+
+describe('backupThenCopy', () => {
+  it('keeps the old file in the backup folder and copies the new one', () => {
+    const root = tmp();
+    write(root, 'src/a.md', 'new');
+    write(root, 'out/a.md', 'old');
+    expect(backupThenCopy(path.join(root, 'src/a.md'), path.join(root, 'out/a.md'), path.join(root, 'bk'), 'a.md')).toBe(true);
+    expect(fs.readFileSync(path.join(root, 'bk/a.md'), 'utf8')).toBe('old');
+    expect(fs.readFileSync(path.join(root, 'out/a.md'), 'utf8')).toBe('new');
+  });
+
+  it('a new file needs no backup', () => {
+    const root = tmp();
+    write(root, 'src/b.md', 'b');
+    expect(backupThenCopy(path.join(root, 'src/b.md'), path.join(root, 'out/sub/b.md'), path.join(root, 'bk'), 'sub/b.md')).toBe(false);
+    expect(fs.existsSync(path.join(root, 'bk'))).toBe(false);
+    expect(fs.readFileSync(path.join(root, 'out/sub/b.md'), 'utf8')).toBe('b');
+  });
+});
+
+describe('insideGitTree', () => {
+  it('finds a .git in an ancestor, also for a folder that does not exist yet', () => {
+    const repo = tmp();
+    git(repo, 'init', '-q');
+    expect(insideGitTree(path.join(repo, 'docs', 'new'))).toBe(true);
+    expect(insideGitTree(repo)).toBe(true);
   });
 });

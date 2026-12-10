@@ -7,17 +7,22 @@ import { z } from 'zod';
 import { v2 } from '../legacy/v2.js';
 import { execCmd } from '../util/exec.js';
 import { ALWAYS_DENIED, type AgentContext } from './context.js';
+import { isProductionBase } from './dispatcher.js';
 import { loadKit } from './kit.js';
 import type { AgentRequest, RequestSource } from './requests-repo.js';
 import type { RunDoc, TaskPhase, TaskState } from './runs-repo.js';
 import {
   buildImplementPrompt, buildPlanPrompt, buildPrBody, composeInstruction, implementationTools, parseImplementation, parseIssueUrl, parsePlan,
-  PLAN_TOOLS, requestBranch, resolveOwnerRepo, splitCommand, TASK_PROMPT_VERSION, taskBranch, workspaceNote, type IssueInput,
+  DOCS_TOOLS, PLAN_TOOLS, requestBranch, resolveOwnerRepo, resolveTargetDir, splitCommand, TASK_PROMPT_VERSION, taskBranch, workspaceNote, type IssueInput,
 } from './task.js';
 import {
-  commitLeftovers, commitsAhead, createScratch, createWorktree, detectWorkspace, diffNameStatus, planApply, pushBranch, removeWorktree, repoInstructions,
-  type Workspace,
+  backupThenCopy, commitLeftovers, commitsAhead, createRepoCopy, createScratch, createWorktree, detectWorkspace, diffNameStatus, planApply, pushBranch, remoteBase,
+  removeWorktree, repoInstructions, writeCopyPatch, type Workspace,
 } from './worktree.js';
+
+/** A workspace that is a local copy of a repo on NO_LLM_TRACE_REPOS (scratch, with no target folder to apply to). */
+type Ws = Workspace & { copy?: boolean };
+const NO_TRACE_MSG = 'repository is on NO_LLM_TRACE_REPOS: no push or PR; apply the patch by hand';
 
 /** What the planning step needs to know about the thing to do (an issue or an activity). */
 interface PlanInput {
@@ -51,19 +56,28 @@ export class TaskService {
 
   private async taskPreviewFor(issue: Awaited<ReturnType<TaskService['fetchIssue']>>) {
     const repoPath = this.repoPathOf(issue.repo);
-    return this.planPreview(issue, repoPath, await detectWorkspace(repoPath));
+    return this.planPreview(issue, repoPath, await this.workspaceFor(issue.repo, repoPath));
+  }
+
+  /** Repos on NO_LLM_TRACE_REPOS get a local copy (the official clone is only read); the others, the usual detection. */
+  private async workspaceFor(repoName: string | undefined, repoPath: string | undefined): Promise<Ws> {
+    if (repoPath && this.ctx.isNoLlmTrace(repoName, repoPath)) {
+      return { workspace: 'scratch', copy: true, base: await remoteBase(repoPath).catch(() => 'HEAD') };
+    }
+    return detectWorkspace(repoPath);
   }
 
   /** repoPath is absent for requests with no repository (research, drafts): the featContext is then searched without a repo. */
-  private async planPreview(i: PlanInput, repoPath: string | undefined, ws: Workspace) {
+  private async planPreview(i: PlanInput, repoPath: string | undefined, ws: Ws) {
     const scope = repoPath ? i.repo : '';
     // No repo (research, drafts, a docs folder): a feat-map search by title only brings unrelated packs.
     const hits = scope ? (await this.ctx.featMaps.search(`${i.title} ${scope}`, { repo: scope, limit: 3 })).hits.filter(h => h.matched.includes('repo alvo')) : [];
     const ctx = scope ? await this.ctx.featContext(`${i.title} ${scope}`, scope) : undefined;
+    const instructionsDir = ws.workspace === 'scratch' ? (ws.targetPath ?? (ws.copy ? repoPath : undefined)) : repoPath;
     const raw = buildPlanPrompt({
       issue: { url: i.url, title: i.title, body: i.body }, userPrompt: i.userPrompt, featContext: ctx,
-      repoInstructions: (ws.workspace === 'scratch' ? ws.targetPath : repoPath) ? repoInstructions((ws.workspace === 'scratch' ? ws.targetPath : repoPath)!) : undefined,
-      workspaceNote: workspaceNote(ws.workspace, ws.targetPath), lang: this.ctx.cfg.contentLang,
+      repoInstructions: instructionsDir ? repoInstructions(instructionsDir) : undefined,
+      workspaceNote: workspaceNote(ws.workspace, ws.targetPath, ws.copy), lang: this.ctx.cfg.contentLang,
     });
     const m = this.ctx.mask(raw);
     return {
@@ -71,7 +85,8 @@ export class TaskService {
       repo: `${i.owner}/${i.repo}`, repoPath: repoPath ?? '', workspace: ws.workspace, ...(ws.base ? { base: ws.base } : {}),
       ...(ws.targetPath ? { targetPath: ws.targetPath } : {}),
       branch: i.number !== undefined ? taskBranch(i.number, i.title) : requestBranch(i.requestId ?? 'task', i.title),
-      verify: (ws.workspace === 'scratch' ? undefined : this.verifyCommand(i.repo)) ?? null, title: i.title,
+      verify: ((ws.workspace === 'scratch' && !ws.copy) ? undefined : this.verifyCommand(i.repo)) ?? null, title: i.title,
+      copy: !!ws.copy,
     };
   }
 
@@ -121,12 +136,20 @@ export class TaskService {
   async startFromRequest(req: AgentRequest & { _id: ObjectId }, opts: { model: string }): Promise<{ id: string }> {
     await this.ctx.checkLimits();
     const requestId = String(req._id);
+    // docs/runbook from the office: write only to a folder inside the private output folder (checked here, not trusted from the request).
+    const docsDir = req.targetDir ? resolveTargetDir(req.targetDir, this.ctx.cfg.office.outputDir) : undefined;
+    if (docsDir) fs.mkdirSync(docsDir, { recursive: true });
     const issueRef = req.source.kind === 'issue' ? parseIssueUrl(req.source.url) : undefined;
-    const repoName = req.triage?.repo ?? req.repoHint ?? issueRef?.repo;
+    const repoName = docsDir ? undefined : req.triage?.repo ?? req.repoHint ?? issueRef?.repo;
     const repoPath = repoName ? this.repoPathOf(repoName) : undefined; // no name = a task with no repository (scratch)
-    const ws = await detectWorkspace(repoPath);
+    // The output folder is private and outside git: NO_LLM_TRACE_REPOS does not apply to it (a client name in the slug must not block the apply).
+    const ws: Ws = docsDir ? { workspace: 'scratch', targetPath: docsDir } : await this.workspaceFor(repoName, repoPath);
+    // The context repo of a docs run is only READ (planning, --add-dir); reading a no-LLM-trace repo is fine, writing never happens there.
+    const readDirs = docsDir && req.contextRepo ? [this.ctx.resolveRepoPath(req.contextRepo)].filter((d): d is string => !!d) : [];
     let target: { owner: string; repo: string };
-    if (ws.workspace === 'git') {
+    if (ws.copy) {
+      target = { owner: 'local', repo: repoName!.split('/').pop()! }; // no origin read: nothing here points to GitHub
+    } else if (ws.workspace === 'git') {
       const origin = await execCmd('git', ['remote', 'get-url', 'origin'], { cwd: repoPath! });
       const resolved = resolveOwnerRepo(repoName!, origin.ok ? origin.stdout : undefined, this.ctx.cfg.github.org);
       if (!resolved) throw Object.assign(new Error(`could not tell the GitHub owner of ${repoName} (no origin remote, no GITHUB_ORG)`), { statusCode: 409 });
@@ -142,20 +165,29 @@ export class TaskService {
       requestId, source: req.source,
     };
     const preview = await this.planPreview(base, repoPath, ws);
-    return this.beginPlanning({ ...base, itemKey: req.sourceKey, model: opts.model, preview });
+    return this.beginPlanning({ ...base, itemKey: req.sourceKey, model: opts.model, preview, ...(docsDir ? { mode: 'docs' as const, readDirs } : {}) });
   }
 
   /** Shared start: worktree + run document + read-only planning agent. */
   private async beginPlanning(input: PlanInput & {
     itemKey: string; model: string; promptOverride?: string | undefined; preview: Awaited<ReturnType<TaskService['planPreview']>>;
+    mode?: 'code' | 'docs'; readDirs?: string[];
   }): Promise<{ id: string }> {
     const { preview, model } = input;
     const masked = this.ctx.mask(input.promptOverride ?? preview.prompt);
     const label = input.number ?? (input.requestId ?? 'task').slice(-6);
     const worktree = path.join(this.ctx.cfg.paths.worktrees, `${input.repo}-${label}-${Date.now().toString(36)}`);
     const { workspace, targetPath } = preview;
-    const { base } = workspace === 'scratch' ? await createScratch(worktree, targetPath)
-      : await createWorktree(preview.repoPath, worktree, preview.branch, workspace === 'local' ? { base: preview.base! } : {});
+    let copyOf: TaskState['copyOf'];
+    let base: string;
+    if (preview.copy) {
+      const c = await createRepoCopy(preview.repoPath, worktree, preview.base!);
+      base = c.base;
+      copyOf = { repoPath: preview.repoPath, ref: preview.base!, sha: c.sha };
+    } else {
+      ({ base } = workspace === 'scratch' ? await createScratch(worktree, targetPath)
+        : await createWorktree(preview.repoPath, worktree, preview.branch, workspace === 'local' ? { base: preview.base! } : {}));
+    }
     const task: TaskState = {
       phase: 'planning', issueTitle: input.title, issueBody: input.body,
       ...(input.url ? { issueUrl: input.url } : {}),
@@ -163,6 +195,8 @@ export class TaskService {
       ...(input.userPrompt ? { userPrompt: input.userPrompt } : {}),
       repo: preview.repo, repoPath: preview.repoPath, worktree, branch: preview.branch, base, workspace,
       ...(targetPath ? { targetPath } : {}),
+      ...(input.mode ? { mode: input.mode } : {}), ...(input.readDirs?.length ? { readDirs: input.readDirs } : {}),
+      ...(copyOf ? { noLlmTrace: true, copyOf } : {}), // a copy has no targetPath: applying to a folder is impossible by construction
     };
     const id = await this.ctx.runs.create({
       kind: 'task', engine: 'claude', itemKey: input.itemKey,
@@ -178,6 +212,7 @@ export class TaskService {
     this.ctx.launch(id, {
       prompt: masked.text, cwd: worktree, model, tools: tools.tools, allowedTools: tools.allowed,
       disallowedTools: [...ALWAYS_DENIED, ...PLAN_TOOLS.denied], mcpConfig: this.ctx.mcpConfig(), timeoutMs: this.ctx.cfg.limits.timeoutMin * 60_000,
+      ...(task.readDirs?.length ? { addDirs: task.readDirs } : {}), // read-only: PLAN_TOOLS denies Edit/Write
       ...kit,
     }, async (r) => {
       const plan = r.ok ? parsePlan(r.resultText) : undefined;
@@ -205,11 +240,11 @@ export class TaskService {
     const t = run.task;
     const cleanNotes = notes?.trim() ? this.ctx.mask(notes.trim().slice(0, 4000)).text : undefined;
     const prompt = this.ctx.mask(buildImplementPrompt({
-      issue: { url: t.issueUrl, title: t.issueTitle, body: t.issueBody ?? '' }, userPrompt: t.userPrompt, plan: t.plan!, notes: cleanNotes, testCommands: this.ctx.cfg.tasks.testCommands, workspaceNote: workspaceNote(t.workspace, t.targetPath), lang: this.ctx.cfg.contentLang,
+      issue: { url: t.issueUrl, title: t.issueTitle, body: t.issueBody ?? '' }, userPrompt: t.userPrompt, plan: t.plan!, notes: cleanNotes, testCommands: this.ctx.cfg.tasks.testCommands, workspaceNote: workspaceNote(t.workspace, t.targetPath, !!t.copyOf), lang: this.ctx.cfg.contentLang, mode: t.mode,
     })).text;
     let cur = await this.setPhase(id, t, { phase: 'implementing', approvedAt: new Date(), ...(cleanNotes ? { notes: cleanNotes } : {}) }, { status: 'running' });
     await this.ctx.runs.appendLog(id, [{ at: new Date(), type: 'start', text: 'plan approved — implementation' }]);
-    const impl0 = implementationTools(this.ctx.cfg.tasks.testCommands);
+    const impl0 = t.mode === 'docs' ? DOCS_TOOLS : implementationTools(this.ctx.cfg.tasks.testCommands); // no addDirs here: the implementation never sees the context repo
     const kit = this.kitSpec();
     const tools = this.withAgentTool(impl0.tools, impl0.allowed, kit);
     this.ctx.launch(id, {
@@ -227,8 +262,20 @@ export class TaskService {
         await this.setPhase(id, cur, { phase: 'failed', error }, { status: r.timedOut ? 'timeout' : r.cancelled ? 'cancelled' : 'failed', endedAt: new Date(), ...usage });
         return;
       }
-      const verify = t.workspace === 'scratch' ? undefined : this.verifyCommand(t.repo);
-      cur = await this.setPhase(id, cur, { implementation: impl.value, phase: verify ? 'verifying' : 'ready' }, usage);
+      const verify = (t.workspace === 'scratch' && !t.copyOf) ? undefined : this.verifyCommand(t.repo);
+      let copyPatch: Partial<TaskState> = {};
+      if (t.copyOf) {
+        const patchFile = `${t.worktree}.patch`;
+        try {
+          const p = await writeCopyPatch(t.worktree, t.base, patchFile);
+          copyPatch = { patchFile, changedFiles: p.files, traceWarnings: p.traces.map(w => ({ ...w, text: this.ctx.mask(w.text).text })) };
+        } catch (e) {
+          const error = this.ctx.mask(`could not write the patch: ${(e as Error).message}`).text;
+          await this.setPhase(id, cur, { phase: 'failed', error }, { status: 'failed', endedAt: new Date(), ...usage });
+          return;
+        }
+      }
+      cur = await this.setPhase(id, cur, { implementation: impl.value, phase: verify ? 'verifying' : 'ready', ...copyPatch }, usage);
       if (verify) {
         const started = Date.now();
         const [cmd, args] = splitCommand(verify);
@@ -257,6 +304,10 @@ ${v.stderr}`.trim().slice(-6000)).text;
   async openTaskPr(id: string): Promise<{ url: string }> {
     const run = await this.getTask(id, ['ready']);
     const t = run.task;
+    if (t.noLlmTrace || t.copyOf || this.ctx.isNoLlmTrace(t.repo, t.repoPath)) throw Object.assign(new Error(NO_TRACE_MSG), { statusCode: 409 });
+    if (/^(main|master)$/i.test(t.branch) || isProductionBase(t.branch, this.ctx.cfg.deploy.prodBranches)) {
+      throw Object.assign(new Error('refusing to push a protected branch'), { statusCode: 409 });
+    }
     if (t.workspace && t.workspace !== 'git') {
       throw Object.assign(new Error(`this task has no remote: the changes are in ${t.workspace === 'local' ? `local branch ${t.branch}` : `the folder ${t.worktree}`}`), { statusCode: 409 });
     }
@@ -275,6 +326,7 @@ ${v.stderr}`.trim().slice(-6000)).text;
   async discardTask(id: string): Promise<void> {
     const run = await this.getTask(id, ['planning', 'awaiting_approval', 'implementing', 'verifying', 'ready', 'applied', 'failed']);
     this.ctx.cancel(id);
+    if (run.task.patchFile) fs.rmSync(run.task.patchFile, { force: true });
     if (run.task.workspace === 'scratch') fs.rmSync(run.task.worktree, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
     else await removeWorktree(run.task.repoPath, run.task.worktree, run.task.branch);
     await this.setPhase(id, run.task, { phase: 'discarded' }, run.status === 'running' ? { status: 'cancelled', endedAt: new Date() } : {});
@@ -296,15 +348,16 @@ ${v.stderr}`.trim().slice(-6000)).text;
   async applyToFolder(id: string): Promise<{ applied: string[]; skippedDeletes: string[] }> {
     const run = await this.getTask(id, ['ready']);
     const t = run.task;
+    if (t.noLlmTrace) throw Object.assign(new Error(NO_TRACE_MSG), { statusCode: 409 });
     if (t.workspace !== 'scratch' || !t.targetPath) throw Object.assign(new Error('this task has no folder to apply to'), { statusCode: 409 });
     const plan = planApply(await diffNameStatus(t.worktree, t.base), t.targetPath);
-    for (const f of plan.copy) {
-      fs.mkdirSync(path.dirname(f.dest), { recursive: true });
-      fs.copyFileSync(path.join(t.worktree, f.rel), f.dest);
-    }
+    // A file that already exists in the target is copied to <worktrees>/../backups/<runId>/<rel> before being overwritten.
+    const backupRoot = path.join(path.dirname(this.ctx.cfg.paths.worktrees), 'backups', id);
+    let backups = 0;
+    for (const f of plan.copy) if (backupThenCopy(path.join(t.worktree, f.rel), f.dest, backupRoot, f.rel)) backups++;
     const applied = plan.copy.map(f => f.rel);
     await this.setPhase(id, t, { phase: 'applied', appliedCount: applied.length });
-    await this.ctx.runs.addAction(id, { type: 'apply_to_folder', at: new Date(), ok: true, detail: `${applied.length} files` });
+    await this.ctx.runs.addAction(id, { type: 'apply_to_folder', at: new Date(), ok: true, detail: `${applied.length} files${backups ? ` · backup ${backupRoot}` : ''}` });
     return { applied, skippedDeletes: plan.skippedDeletes };
   }
 }

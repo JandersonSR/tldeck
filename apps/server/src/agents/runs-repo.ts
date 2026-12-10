@@ -39,6 +39,11 @@ export interface TaskState {
   verify?: TaskVerify;
   prUrl?: string;
   appliedCount?: number; // scratch: files copied to targetPath
+  noLlmTrace?: boolean;          // repo on NO_LLM_TRACE_REPOS: local copy, no push/PR/apply
+  copyOf?: { repoPath: string; ref: string; sha: string }; // source of the copy (official clone, read only)
+  patchFile?: string; changedFiles?: string[]; traceWarnings?: Array<{ file: string; line: number; text: string }>;
+  mode?: 'code' | 'docs';        // phase 4
+  readDirs?: string[];           // phase 4: read-only dirs for the planning run
   error?: string;
 }
 

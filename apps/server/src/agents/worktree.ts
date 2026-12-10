@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execCmd } from '../util/exec.js';
+import { findTraceLines, isTracePath, TRACE_PATHSPECS } from './no-llm-trace.js';
 
 const git = (cwd: string, args: string[], timeoutMs = 30_000) => execCmd('git', args, { cwd, timeoutMs, shell: false }); // git is a real executable: no shell, so messages with spaces/quotes stay one argument
 
@@ -83,14 +84,58 @@ export async function createScratch(dir: string, targetPath?: string): Promise<{
     fs.mkdirSync(path.dirname(to), { recursive: true });
     fs.copyFileSync(path.join(targetPath!, f), to);
   }
+  return initScratchRepo(dir, 'tldeck scratch base');
+}
+
+/** git init + identity + a base commit of whatever is in the folder. Returns the base sha. */
+async function initScratchRepo(dir: string, message: string): Promise<{ base: string }> {
   const init = await git(dir, ['init', '-q']);
   if (!init.ok) throw Object.assign(new Error(`git init falhou: ${init.stderr.split('\n')[0]}`), { statusCode: 500 });
   await git(dir, ['config', 'user.name', 'tldeck']);
   await git(dir, ['config', 'user.email', 'tldeck@localhost']);
   await git(dir, ['add', '-A']);
-  const c = await git(dir, [...SCRATCH_IDENTITY, 'commit', '-q', '--allow-empty', '-m', 'tldeck scratch base'], 120_000);
+  const c = await git(dir, [...SCRATCH_IDENTITY, 'commit', '-q', '--allow-empty', '-m', message], 120_000);
   if (!c.ok) throw Object.assign(new Error(`git commit falhou: ${c.stderr.split('\n')[0]}`), { statusCode: 500 });
   return { base: (await git(dir, ['rev-parse', 'HEAD'])).stdout.trim() };
+}
+
+/**
+ * Local copy of a repo at `ref` (no history, no remote) for repos on NO_LLM_TRACE_REPOS. The official clone is only read:
+ * rev-parse and archive; no worktree, branch or fetch there.
+ */
+export async function createRepoCopy(repoPath: string, dir: string, ref: string): Promise<{ base: string; sha: string }> {
+  if (fs.existsSync(dir)) throw Object.assign(new Error(`the task folder already exists: ${dir}`), { statusCode: 409 });
+  const rp = await git(repoPath, ['rev-parse', '--verify', `${ref}^{commit}`]);
+  if (!rp.ok) throw Object.assign(new Error(`could not resolve ${ref} in the repository`), { statusCode: 409 });
+  const sha = rp.stdout.trim();
+  fs.mkdirSync(dir, { recursive: true });
+  const tar = `${dir}.tar`; // outside the official clone
+  try {
+    const a = await git(repoPath, ['archive', '--format=tar', `--output=${tar}`, sha], 300_000);
+    if (!a.ok) throw Object.assign(new Error(`git archive falhou: ${a.stderr.split('\n')[0]}`), { statusCode: 500 });
+    // relative names + cwd: GNU tar reads "C:\..." as a remote host ("host:file")
+    const x = await execCmd('tar', ['-xf', path.basename(tar), '-C', path.basename(dir)], { cwd: path.dirname(dir), timeoutMs: 300_000, shell: false });
+    if (!x.ok) throw Object.assign(new Error(`tar falhou: ${x.stderr.split('\n')[0]}`), { statusCode: 500 });
+  } catch (e) {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
+    throw e;
+  } finally {
+    fs.rmSync(tar, { force: true });
+  }
+  const { base } = await initScratchRepo(dir, 'tldeck copy base');
+  return { base, sha };
+}
+
+/** Patch of a copy without the LLM-trace files (CLAUDE.md, AGENTS.md, .claude/, .cursor/...), plus the changed files and trace warnings. */
+export async function writeCopyPatch(dir: string, base: string, outFile: string): Promise<{ files: string[]; traces: Array<{ file: string; line: number; text: string }> }> {
+  const excludes = TRACE_PATHSPECS.map(p => `:(exclude,glob,icase)${p}`);
+  // --output: the exec buffer is 16 MB and a patch can be larger
+  const r = await git(dir, ['-c', 'core.quotepath=off', 'diff', '--binary', `--output=${outFile}`, `${base}..HEAD`, '--', '.', ...excludes], 120_000);
+  if (!r.ok) throw Object.assign(new Error(`git diff falhou: ${r.stderr.split('\n')[0]}`), { statusCode: 500 });
+  const files = (await diffNameStatus(dir, base)).split('\n').filter(l => l.trim())
+    .map(l => l.split('\t').pop()!).filter(f => !isTracePath(f)).slice(0, 200);
+  const traces = findTraceLines(fs.readFileSync(outFile, 'utf8').slice(0, 5_000_000));
+  return { files, traces };
 }
 
 /** `git diff --name-status` lines → files to copy to the target (A/M/R destination) and deletions that are only listed. Pure. */
@@ -153,4 +198,29 @@ export function repoInstructions(dir: string, max = 8000): string | undefined {
     try { return fs.readFileSync(path.join(dir, name), 'utf8').slice(0, max); } catch { /* próximo */ }
   }
   return undefined;
+}
+
+/** True when the folder, or any folder above it, holds a `.git` (it would be inside a repository). Works for folders that do not exist yet. */
+export function insideGitTree(p: string): boolean {
+  let cur = path.resolve(p);
+  for (;;) {
+    if (fs.existsSync(path.join(cur, '.git'))) return true;
+    const up = path.dirname(cur);
+    if (up === cur) return false;
+    cur = up;
+  }
+}
+
+/** Copies `src` to `dest`; when `dest` already exists its current content goes to `<backupRoot>/<rel>` first. Returns true when a backup was made. */
+export function backupThenCopy(src: string, dest: string, backupRoot: string, rel: string): boolean {
+  let backedUp = false;
+  if (fs.existsSync(dest)) {
+    const b = path.join(backupRoot, rel);
+    fs.mkdirSync(path.dirname(b), { recursive: true });
+    fs.copyFileSync(dest, b);
+    backedUp = true;
+  }
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  fs.copyFileSync(src, dest);
+  return backedUp;
 }

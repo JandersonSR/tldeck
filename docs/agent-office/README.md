@@ -1,7 +1,10 @@
 # Escritório de agentes (agent office)
 
-> Status: **MVP implementado** (nível estagiário, só leitura). Decisões nas [ADR 0029](../adr/0029-agent-office.md)
-> e [ADR 0030](../adr/0030-office-chat-write-path.md). Júnior/pleno, MCP do TLDeck, cron/eventos nas fichas e
+> Status: **MVP implementado** (estagiário, só leitura) e **escritório como coordenador** (fichas por executor
+> que delegam aos agentes do deck; júnior só para `tarefa`, `docs` e `runbook`, que chegam no máximo a PR draft).
+> Decisões nas [ADR 0029](../adr/0029-agent-office.md), [ADR 0030](../adr/0030-office-chat-write-path.md),
+> [ADR 0038](../adr/0038-phone-approvals.md), [ADR 0041](../adr/0041-office-as-coordinator.md) e
+> [ADR 0042](../adr/0042-no-llm-trace-repos.md). Pleno, MCP do TLDeck, cron/eventos nas fichas e
 > `OFFICE_PANELS` seguem como plano nas seções abaixo.
 
 O escritório transforma os agentes que o TLDeck já roda em segundo plano em "funcionários": cada um tem
@@ -16,7 +19,7 @@ e por arquivos locais **fora do git** (ver [Configuração e o que fica fora do 
 
 O escritório é opcional e vem **desligado**. No MVP só o Discord é suportado (`CHAT_PROVIDER=discord`).
 
-1. **Ficha.** Copie um exemplo de [`agentes/`](agentes/) para a pasta de `OFFICE_AGENTS_DIR` (padrão `office/local/agentes/`, fora do git) e ajuste. O MVP aceita só `nivel: estagiario` e `ferramentas.builtin` dentro de `Read`, `Grep` e `Glob`; outra coisa faz a ficha ser recusada (o motivo aparece em *Office* e no `npm run doctor`). `${VAR}` na ficha só expande variáveis `OFFICE_*`. `credenciais` lista os nomes das variáveis que o agente pode receber: o processo do agente só enxerga essas (mais o básico do sistema), nunca o resto do `.env`.
+1. **Ficha.** Copie um exemplo de [`agentes/`](agentes/) para a pasta de `OFFICE_AGENTS_DIR` (padrão `office/local/agentes/`, fora do git) e ajuste. Ficha de resposta (sem `executor`): só `nivel: estagiario` e `ferramentas.builtin` dentro de `Read`, `Grep` e `Glob`. Ficha com `executor` não declara ferramentas (o executor define) e `nivel: junior` só vale para `tarefa`, `docs` e `runbook`; outra coisa faz a ficha ser recusada (o motivo aparece em *Office* e no `npm run doctor`). `${VAR}` na ficha só expande variáveis `OFFICE_*`. `credenciais` lista os nomes das variáveis que o agente pode receber: o processo do agente só enxerga essas (mais o básico do sistema), nunca o resto do `.env`.
 2. **MCP.** Se a ficha usa servidores MCP, declare-os em `OFFICE_MCP_CONFIG` (padrão `office/local/mcp.json`, formato `mcpServers` do Claude Code). Só os servidores citados na ficha são repassados ao agente.
 3. **Bot do Discord.** Use o bot privado do TLDeck e dê estas permissões nos canais de `OFFICE_CHANNELS`: *View Channels*, *Read Message History*, *Send Messages*, *Send Messages in Threads*, *Create Public Threads*, *Add Reactions*, e ligue o *Message Content Intent*. Se usar personas, o canal também precisa de webhooks (`OFFICE_PERSONA_WEBHOOKS`).
 4. **Variáveis.** `OFFICE_ENABLED=1`, `OFFICE_CHANNELS=papel=idDoCanal;...` e o dono (`OFFICE_OWNER_CHAT_USER_ID`, ou `DISCORD_MY_USER_ID`). Opcionais: `OFFICE_PERSONA_WEBHOOKS`, `OFFICE_DEBRIEF_INBOX`, `OFFICE_DIGEST_TIMES`, limites de orçamento, `OFFICE_POLL_SEC` (padrão 20 s).
@@ -25,8 +28,9 @@ O escritório é opcional e vem **desligado**. No MVP só o Discord é suportado
 
 ### Como se comporta
 
-- **Só o dono comanda.** Mensagem de qualquer outra pessoa é ignorada. Mensagens dentro de threads não viram comando no MVP; o dono escreve no canal.
-- **Quem responde.** Mencione o bot e a ficha do papel do canal responde; o token `agent:<id>` escolhe a ficha e dispensa a menção. Uma ficha com `gatilhos.mencao: false` responde sem menção. Mais de uma candidata: 🛑, sem rodar. Agente pausado em *Office* também recebe 🛑.
+- **Só o dono comanda.** Mensagem de qualquer outra pessoa é ignorada. Mensagens dentro de threads não viram comando; o dono escreve no canal. Única exceção: na thread de um trabalho que o escritório encaminhou aos agentes do deck (`executor: tarefa`), o texto do dono responde à pergunta da triagem (`repo:<nome>` indica o repositório) ou vira nota da aprovação do plano (passa por máscara e detector de injection).
+- **Reações do dono (`OFFICE_RUN_REACTIONS`, padrão ligado).** Só na mensagem do próprio bot, só do dono: ✅ aprova o plano, 🗑️ descarta, 🚀 abre o PR **draft**. A fase do run é conferida de novo antes de agir (aprovado no deck nesse meio tempo = nada acontece), o efeito é gravado antes de executar (um segundo ciclo não repete) e duas reações diferentes não fazem nada. 🚀 nunca é oferecido (nem aceito) em repo de `NO_LLM_TRACE_REPOS`, em workspace que não é git nem em base de produção. Nunca faz merge. `OFFICE_RUN_REACTIONS=off` desliga reações e respostas na thread (só o deck).
+- **Quem responde.** Mencione o bot e a ficha do papel do canal responde; o token `agent:<id>` escolhe a ficha e dispensa a menção. Uma ficha com `gatilhos.mencao: false` responde sem menção. A menção ao papel gerenciado do bot conta como menção ao bot. Mais de uma candidata: o primeiro token da mensagem escolhe pelo `gatilhos.prefixos` da ficha (ex.: `daily`); sem prefixo, vale a única ficha do canal que não declara prefixos; ainda assim ambíguo: 🛑, sem rodar. Agente pausado em *Office* também recebe 🛑.
 - **Reação e resposta.** 👀 pegou, resposta numa thread do pedido e ✅. Reply/citação do dono entra no prompt dentro de um envelope `untrusted`.
 - **Injection detectada** no texto do dono ou no citado: o agente **não roda**, 🛑 e um item em *Needs you*.
 - **Orçamento.** O menor entre ficha e `OFFICE_MAX_*` (sem nenhum: 20 execuções/dia e US$ 20/mês). Só conta o que rodou; pedido recusado não gasta. Estourou: 🛑 e item em *Needs you*.
@@ -34,6 +38,26 @@ O escritório é opcional e vem **desligado**. No MVP só o Discord é suportado
 - **Feedback.** 👍/👎 do dono na resposta do agente (até 72 h) vira precisão por agente.
 - **Digest** nos horários de `OFFICE_DIGEST_TIMES`; sem nada em aberto, não manda nada.
 - **Nenhum merge, nunca.** O escritório não tem caminho de merge nem de deploy.
+- **Nada é anexado ao Discord.** Patches e arquivos gerados nunca sobem como anexo: a thread recebe só caminhos locais e contagens.
+
+### Executores: o escritório delega, não executa
+
+Cada ficha tem um `executor`. O roteamento continua determinístico (sem "agente coordenador" com modelo): `agent:<id>`, papel do canal, menção, o token `repo:<nome>` e os `gatilhos.prefixos`.
+
+| `executor` | O que acontece | Exemplo |
+|---|---|---|
+| `resposta` (padrão) | O agente responde na thread, só leitura | [suporte técnico](agentes/suporte-n1.example.md) |
+| `tarefa` | Cria um pedido para os agentes do deck (`source.kind = 'chat'`): triagem, plano, **aprovação**, implementação, verificação. O PR draft só sai por ação humana (deck ou 🚀) | [dev](agentes/dev.example.md) |
+| `review` | Inicia a review do PR (URL do pedido) no deck. A review PENDING no GitHub só é criada no deck | [revisor-pr](agentes/revisor-pr.example.md) |
+| `daily` | Monta a daily pessoal (Ontem / Hoje / Bloqueios / Confiança); só a pedido (prefixo `daily`), nunca por horário | [daily](agentes/daily.example.md) |
+| `digest_daily` | Consolida as dailies do dia do canal de daily, ou o texto colado (prefixo `digest`); só a pedido | [daily-digest](agentes/daily-digest.example.md) |
+| `docs` | Gera documentação e diagramas (Markdown, HTML, draw.io) numa pasta privada | [docs](agentes/docs.example.md) |
+| `runbook` | Gera o passo a passo (checklist) para um humano executar; **nunca executa passo algum** | [runbook](agentes/runbook.example.md) |
+
+- **Retorno por polling.** A cada ciclo o escritório lê o que foi encaminhado, cruza com o pedido e o run e posta cada estado novo **uma vez** na thread (plano pronto, precisa de você, pronto, PR aberto, gerado, falhou, descartado, review pronta). Planejar, implementar e verificar ficam em silêncio (P7). Sobrevive a restart; a entrada é observada por 7 dias. Falha de envio é tentada de novo no ciclo seguinte.
+- **`daily` e `digest_daily`** rodam no próprio pipeline do escritório, **sem ferramentas**: o código junta as evidências (commits do autor em `DAILY_GIT_AUTHOR`, ou do `git config --global user.email`, nos repos de `REPOS_ROOT`/`REPOS`, e os PRs recentes do `GITHUB_LOGIN`; ou as dailies do dia do `DISCORD_DAILY_CHANNEL_ID`) e o modelo só formata, dentro de um bloco de código, com a skill do kit (`SKILL_NAMES=daily=…,dailyDigest=…`) ou um formato padrão. Sem confiança informada, sai `?/5`. Nada é mencionado (`@equipe` sai como texto).
+- **`docs` e `runbook`** gravam em `OFFICE_OUTPUT_DIR` (padrão `~/.agent-board/office/output`; o `npm run doctor` dá erro se a pasta estiver dentro de um repositório git), em `docs/<pasta>` ou `runbooks/<pasta>`. `pasta:<nome>` escolhe a subpasta; sem ele, sai do título mais a data. `repo:<nome>` é só contexto (lido, nunca escrito). O plano de risco baixo é aprovado automaticamente, o agente usa só `Read`/`Edit`/`Write`/`Grep`/`Glob` (sem shell, sem rede), e ao terminar os arquivos são copiados para a pasta, com backup do que já existia. A thread recebe o caminho e a contagem. O runbook só documenta: nenhum passo é executado.
+- **Repos sem rastro de LLM (`NO_LLM_TRACE_REPOS`).** Quem impõe é o deck, também para tarefas abertas por ele. A lista vem **só do seu `.env`** (padrão vazio no código: nenhum nome de cliente em arquivo versionado). Nesses repos a tarefa roda numa **cópia local** (`git archive` + `git init` novo, sem remote); o clone oficial é só lido. PR, push e aplicar na pasta são recusados (409). O resultado é um `.patch` sem `CLAUDE.md`, `AGENTS.md`, `.claude/`, `.cursor/` e `.cursorrules`, com avisos de possíveis rastros (`claude`, `copilot`, `AI`…) no que foi adicionado. A thread recebe só os caminhos (cópia, patch, arquivos), nunca o anexo; você replica a mudança à mão. A review PENDING também perde o cabeçalho "Pré-review automática (agente)". Ver [ADR 0042](../adr/0042-no-llm-trace-repos.md).
 
 ## Princípios (decisões)
 
@@ -138,9 +162,14 @@ Valores `${VAR}` são lidos do `.env`.
 | `dados` (mascarar, não coletar, links permitidos) | `mask.ts`, filtro de saída |
 | `andon` | política |
 
-Exemplos: [suporte técnico](agentes/suporte-n1.example.md) (completo), [sentinela](agentes/sentinela.example.md),
-[revisor](agentes/revisor.example.md), [cartógrafo](agentes/cartografo.example.md),
+Campos novos: `executor` (`resposta` | `tarefa` | `review` | `daily` | `digest_daily` | `docs` | `runbook`; padrão `resposta`) e `gatilhos.prefixos` (primeira palavra da mensagem, em minúsculas).
+
+Exemplos de resposta: [suporte técnico](agentes/suporte-n1.example.md) (completo), [sentinela](agentes/sentinela.example.md),
+[revisor](agentes/revisor.example.md) (a visão: revisor que publica review PENDING), [cartógrafo](agentes/cartografo.example.md),
 [secretário](agentes/secretario.example.md), [chefe de gabinete](agentes/chefe-de-gabinete.example.md).
+Exemplos de executor: [dev](agentes/dev.example.md), [revisor-pr](agentes/revisor-pr.example.md) (o revisor delegado ao deck),
+[daily](agentes/daily.example.md), [daily-digest](agentes/daily-digest.example.md), [docs](agentes/docs.example.md),
+[runbook](agentes/runbook.example.md).
 
 ## Fluxo de uma tarefa
 
@@ -190,6 +219,6 @@ banco são ignorados pelo git.
 
 ## Configuração e o que fica fora do git
 
-- **Variáveis** (todas no bloco *Agent office* do [`.env.example`](../../.env.example)): `OFFICE_ENABLED`, `OFFICE_OWNER_CHAT_USER_ID`, `OFFICE_AGENTS_DIR`, `OFFICE_MCP_CONFIG`, `OFFICE_CHANNELS`, `OFFICE_PERSONA_WEBHOOKS`, `OFFICE_DEBRIEF_INBOX`, `OFFICE_DIGEST_TIMES`, `OFFICE_MAX_RUNS_PER_AGENT_DAY`, `OFFICE_MAX_USD_PER_AGENT_MONTH`, `OFFICE_ENGINE`, `OFFICE_LEDGER_DAYS`, `OFFICE_AUDIT_DAYS`, `OFFICE_PANELS`.
+- **Variáveis** (todas no bloco *Agent office* do [`.env.example`](../../.env.example)): `OFFICE_ENABLED`, `OFFICE_OWNER_CHAT_USER_ID`, `OFFICE_AGENTS_DIR`, `OFFICE_MCP_CONFIG`, `OFFICE_CHANNELS`, `OFFICE_PERSONA_WEBHOOKS`, `OFFICE_DEBRIEF_INBOX`, `OFFICE_DIGEST_TIMES`, `OFFICE_MAX_RUNS_PER_AGENT_DAY`, `OFFICE_MAX_USD_PER_AGENT_MONTH`, `OFFICE_ENGINE`, `OFFICE_LEDGER_DAYS`, `OFFICE_AUDIT_DAYS`, `OFFICE_PANELS`. Do coordenador: `OFFICE_RUN_REACTIONS` (padrão `on`), `OFFICE_OUTPUT_DIR`, `DAILY_GIT_AUTHOR`, `SKILL_NAMES` (`daily=`, `dailyDigest=`) e `NO_LLM_TRACE_REPOS` (padrão vazio; a lista fica só no `.env`).
 - **Ignorado pelo git** (`.gitignore`): `.env`/`.env.*`, bancos locais (`*.sqlite`, `*.sqlite3`, `*.db` e arquivos de journal/WAL), `office/local/` (fichas reais e `mcp.json`), `.office/` e `docs/agent-office/private/` (análises específicas de quem usa).
 - **Regra:** nomes de empresa, clientes, sistemas internos, canais, URLs e credenciais nunca entram em arquivo versionado; vão para o `.env` ou para as pastas locais acima.

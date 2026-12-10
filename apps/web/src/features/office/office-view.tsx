@@ -19,6 +19,7 @@ const LEVEL: Record<OfficeLevel, string> = { intern: k('Intern'), junior: k('Jun
 const STATUS: Record<LedgerStatus, { label: string; tone: Tone }> = {
   queued: { label: k('queued'), tone: 'neutral' }, running: { label: k('running'), tone: 'info' }, answered: { label: k('answered'), tone: 'success' },
   andon: { label: k('andon'), tone: 'danger' }, failed: { label: k('failed'), tone: 'danger' }, refused: { label: k('refused'), tone: 'warning' },
+  delegated: { label: k('delegated'), tone: 'info' },
 };
 const KIND: Record<NeedItem['kind'], string> = { andon: k('Andon'), budget: k('Budget'), proposal: k('Proposal') };
 const BAR = { danger: 'bg-destructive', warning: 'bg-amber-500', success: 'bg-primary', neutral: 'bg-muted-foreground/40' } as const;

@@ -2,6 +2,15 @@
 // system prompt) and its subagents (claude/agents/*.md, passed with --agents). Cached by modification time.
 import fs from 'node:fs';
 import path from 'node:path';
+import type { Config, SkillRole } from '../config.js';
+
+/** Body of the kit's skill for a role (<kit>/skills/<name>/SKILL.md); undefined when the kit or the name is not set or the file is missing. */
+export function readSkill(cfg: Pick<Config, 'paths' | 'skills'>, role: SkillRole): string | undefined {
+  const kit = cfg.paths.skillsKit;
+  const name = cfg.skills[role];
+  if (!kit || !name) return undefined;
+  try { return fs.readFileSync(path.join(kit, 'skills', name, 'SKILL.md'), 'utf8'); } catch { return undefined; }
+}
 
 export interface KitAgent { description: string; prompt: string; tools?: string[]; model?: string }
 export interface Kit { claudeMd: string; agents: Record<string, KitAgent> }

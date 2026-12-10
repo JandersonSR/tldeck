@@ -7,7 +7,7 @@ import { t } from '@/lib/i18n';
 
 export type OfficeLevel = 'intern' | 'junior' | 'senior';
 export type OfficeState = 'on' | 'off' | 'error';
-export type LedgerStatus = 'queued' | 'running' | 'answered' | 'andon' | 'failed' | 'refused';
+export type LedgerStatus = 'queued' | 'running' | 'answered' | 'andon' | 'failed' | 'refused' | 'delegated';
 export type NeedKind = 'andon' | 'budget' | 'proposal';
 
 export interface AgentView {

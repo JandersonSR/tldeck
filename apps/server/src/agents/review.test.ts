@@ -50,6 +50,13 @@ describe('review PENDING', () => {
     expect(r.body).toContain('Fora do diff');
     expect(r.body).toContain('ready for production: NO');
   });
+  it('plainHeader drops the "automatic / agent" wording', () => {
+    const r = buildPendingReview(result([]), files, 'en', { plainHeader: true });
+    expect(r.body).toContain('**Pre-review**');
+    expect(r.body).not.toMatch(/agent|automatic/i);
+    const pt = buildPendingReview(result([]), files, 'pt-BR', { plainHeader: true });
+    expect(pt.body).not.toMatch(/agente|automática/i);
+  });
   it('a suggestion becomes a suggestion block', () => {
     const r = buildPendingReview(result([{ severity: 'medium', path: 'src/a.ts', line: 2, title: 't', body: 'b', suggestion: 'const x = 1;' }]), files);
     expect(r.comments[0]?.body).toContain('```suggestion\nconst x = 1;\n```');

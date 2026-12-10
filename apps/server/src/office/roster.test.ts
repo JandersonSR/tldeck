@@ -25,7 +25,8 @@ describe('roster', () => {
     const c = r.card;
     expect(c.id).toBe('suporte-n1');
     expect(c.level).toBe('intern');
-    expect(c.triggers).toEqual({ channels: ['support'], mention: true });
+    expect(c.triggers).toEqual({ channels: ['support'], mention: true, prefixes: [] });
+    expect(c.executor).toBe('answer');
     expect(c.tools.builtin).toEqual([]);
     expect(c.tools.mcp.knowledge!.allow).toContain('kb_lookup');
     expect(c.tools.mcp.knowledge!.deny).toEqual(['code_read_at_ref', 'code_grep_at_ref']);
@@ -52,7 +53,7 @@ describe('roster', () => {
 
   it('loads every example card that is valid for the MVP; the Read/Grep/Glob ones too', () => {
     const roster = loadRoster(EXAMPLES, {});
-    expect(roster.cards.map(c => c.id)).toEqual(expect.arrayContaining(['suporte-n1', 'sentinela', 'revisor', 'cartografo', 'secretario', 'chefe-de-gabinete']));
+    expect(roster.cards.map(c => c.id)).toEqual(expect.arrayContaining(['suporte-n1', 'sentinela', 'revisor', 'cartografo', 'secretario', 'chefe-de-gabinete', 'dev', 'revisor-pr', 'daily', 'digest', 'docs', 'runbook']));
     expect(roster.errors).toEqual([]);
   });
 
@@ -75,6 +76,19 @@ describe('roster', () => {
   it('rejects levels other than estagiario', () => {
     const r = parseCard(MIN().replace('estagiario', 'pleno'), 'a.md', {});
     expect(r).toMatchObject({ ok: false });
+  });
+
+  it('executor cards: junior only for task/docs/runbook, no tools, prefixes lowercased', () => {
+    const task = parseCard(MIN('executor: tarefa').replace('estagiario', 'junior'), 'a.md', {});
+    expect(task.ok && task.card).toMatchObject({ executor: 'task', level: 'junior' });
+    expect(parseCard(MIN().replace('estagiario', 'junior'), 'a.md', {})).toMatchObject({ ok: false });
+    expect(parseCard(MIN('executor: review').replace('estagiario', 'junior'), 'a.md', {})).toMatchObject({ ok: false });
+    const tools = parseCard(MIN('executor: tarefa\nferramentas:\n  builtin: [Read]'), 'a.md', {});
+    expect(tools).toMatchObject({ ok: false });
+    expect(!tools.ok && tools.error).toMatch(/executor cards cannot declare tools/);
+    const pre = parseCard(MIN('executor: daily\ngatilhos:\n  canais: [dev]\n  prefixos: [Daily, DIGEST]'), 'a.md', {});
+    expect(pre.ok && pre.card.triggers.prefixes).toEqual(['daily', 'digest']);
+    expect(pre.ok && pre.card.executor).toBe('daily');
   });
 
   it('rejects missing required keys and unknown keys are ignored', () => {

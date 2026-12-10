@@ -2,9 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { routeMessage, type RouteContext, type RouteMessage } from './router.js';
 import type { AgentCard } from './types.js';
 
-const card = (id: string, channels: string[], mention = true): AgentCard => ({
-  id, name: id, role: 'r', persona: {}, level: 'intern', goal: 'g',
-  triggers: { channels, mention }, tools: { builtin: [], mcp: {} },
+const card = (id: string, channels: string[], mention = true, prefixes: string[] = []): AgentCard => ({
+  id, name: id, role: 'r', persona: {}, level: 'intern', executor: 'answer', goal: 'g',
+  triggers: { channels, mention, prefixes }, tools: { builtin: [], mcp: {} },
   permissions: { write: [], propose: [], forbidden: [] }, credentials: [],
   budget: { model: 'sonnet', timeoutMin: 5 }, data: { allowedLinks: [] }, andon: [], prompt: '', file: `${id}.md`,
 });
@@ -50,6 +50,25 @@ describe('routeMessage', () => {
     const cards = [card('a', ['support']), card('b', ['support'])];
     expect(routeMessage(msg(), ctx({ cards }))).toEqual({ action: 'ambiguous', candidates: ['a', 'b'] });
     expect(routeMessage(msg({ text: 'hello', mentions: [] }), ctx({ cards: [card('a', ['support'], false)] }))).toEqual({ action: 'run', agentId: 'a', text: 'hello' });
+  });
+
+  it('repo:<name> leaves the text and comes back in the decision', () => {
+    expect(routeMessage(msg({ text: '<@bot> repo:core fix the login', mentions: ['bot'] }), ctx())).toEqual({ action: 'run', agentId: 'nina', text: 'fix the login', repo: 'core' });
+    expect(routeMessage(msg({ text: 'agent:nina repo:partner-api-v3-development fix it', mentions: [] }), ctx())).toEqual({
+      action: 'run', agentId: 'nina', text: 'fix it', repo: 'partner-api-v3-development',
+    });
+  });
+
+  it('with several cards in the channel the first word picks by prefix; else the only card without prefixes; else ambiguous', () => {
+    const cards = [card('dev', ['support']), card('daily', ['support'], true, ['daily'])];
+    expect(routeMessage(msg({ text: '<@bot> daily please' }), ctx({ cards }))).toEqual({ action: 'run', agentId: 'daily', text: 'daily please' });
+    expect(routeMessage(msg({ text: '<@bot> fix the thing' }), ctx({ cards }))).toEqual({ action: 'run', agentId: 'dev', text: 'fix the thing' });
+    expect(routeMessage(msg({ text: '<@bot> fix the thing' }), ctx({ cards: [card('a', ['support']), card('b', ['support'])] }))).toEqual({ action: 'ambiguous', candidates: ['a', 'b'] });
+  });
+
+  it('keeps the line breaks of a request (pasted dailies) and still reads the prefix on the first line', () => {
+    const cards = [card('dev', ['support']), card('digest', ['support'], true, ['digest'])];
+    expect(routeMessage(msg({ text: '<@bot> digest\nAna\n  Sexta:   x\n\n\n\nHoje: y' }), ctx({ cards }))).toEqual({ action: 'run', agentId: 'digest', text: 'digest\nAna\nSexta: x\n\nHoje: y' });
   });
 
   it('paused agent is not run', () => {

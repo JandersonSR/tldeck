@@ -3,13 +3,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { FastifyBaseLogger } from 'fastify';
-import type { Config } from '../config.js';
+import type { Config, SkillRole } from '../config.js';
 import type { FeatMapRegistry } from '../featmap/registry.js';
 import type { MaskResult } from '../privacy/mask.js';
 import type { GitHubClient } from '../sources/github.js';
 import type { DeckStore } from '../store/store.js';
 import { runClaude, type RunEvent, type RunHandle } from './claude-runner.js';
+import { readSkill } from './kit.js';
 import { limitReason, startOfLocalDay } from './limits.js';
+import { isNoLlmTraceRepo } from './no-llm-trace.js';
 import { RunsRepo, type RunLogEntry, type TaskPhase, type TaskState } from './runs-repo.js';
 
 export type Mask = (s: string) => MaskResult;
@@ -48,11 +50,13 @@ export class AgentContext {
     this.runs = new RunsRepo(store);
   }
 
-  skill(role: 'review' | 'reviewInbox' | 'daily' | 'dailyDigest'): string | undefined {
-    const kit = this.cfg.paths.skillsKit;
-    const name = this.cfg.skills[role];
-    if (!kit || !name) return undefined;
-    try { return fs.readFileSync(path.join(kit, 'skills', name, 'SKILL.md'), 'utf8'); } catch { return undefined; }
+  skill(role: SkillRole): string | undefined {
+    return readSkill(this.cfg, role);
+  }
+
+  /** True when any of the names (repo, slug or folder) is on NO_LLM_TRACE_REPOS. */
+  isNoLlmTrace(...names: Array<string | undefined>): boolean {
+    return isNoLlmTraceRepo(names, this.cfg.noLlmTrace.patterns);
   }
 
   mcpConfig(): Record<string, unknown> | undefined {

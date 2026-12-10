@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import path from 'node:path';
 import {
-  buildImplementPrompt, buildPlanPrompt, buildPrBody, composeInstruction, implementationTools, parseIssueUrl, parsePlan, parseRemoteUrl, PLAN_TOOLS,
+  buildImplementPrompt, buildPlanPrompt, buildPrBody, composeInstruction, implementationTools, parseIssueUrl, parsePlan, parseRemoteUrl, PLAN_TOOLS, DOCS_TOOLS, resolveTargetDir,
   requestBranch, resolveOwnerRepo, splitCommand, TASK_PROMPT_VERSION, taskBranch, workspaceNote,
 } from './task.js';
 
@@ -141,11 +142,42 @@ describe('workspaceNote', () => {
     expect(workspaceNote('local')).toBeUndefined();
     expect(workspaceNote('scratch', String.raw`C:\Users\x\handbook`)).toBe('Work only inside the current folder (an isolated copy of handbook); the Tech Lead applies the result later.');
     expect(workspaceNote('scratch')).toContain('There is no repository');
+    expect(workspaceNote('scratch', undefined, true)).toContain('CLAUDE.md');
   });
 
   it('goes into the plan and implementation prompts', () => {
     const note = workspaceNote('scratch')!;
     expect(buildPlanPrompt({ issue, workspaceNote: note })).toContain(`- ${note}`);
     expect(buildImplementPrompt({ issue, plan, testCommands: [], workspaceNote: note })).toContain(`- ${note}`);
+  });
+});
+
+describe('docs and runbook runs', () => {
+  it('DOCS_TOOLS is files only: no Bash, no network', () => {
+    expect(DOCS_TOOLS.tools).not.toContain('Bash');
+    expect(DOCS_TOOLS.denied).toEqual(expect.arrayContaining(['Bash', 'WebFetch', 'WebSearch']));
+  });
+
+  it('buildImplementPrompt in docs mode asks for files only: no tests, commands or commits', () => {
+    const code = buildImplementPrompt({ issue, plan, testCommands: ['npm test'] });
+    expect(code).toContain('Write or update tests');
+    expect(code).toContain('Make local commits');
+    const docs = buildImplementPrompt({ issue, plan, testCommands: ['pnpm check-it'], mode: 'docs' });
+    expect(docs).toContain('documentation files');
+    expect(docs).toContain('Do not write tests, run commands or make commits');
+    expect(docs).toContain('never execute any step');
+    expect(docs).not.toContain('pnpm check-it');
+    expect(docs).not.toContain('Make local commits');
+  });
+
+  it('resolveTargetDir accepts a folder inside the output folder', () => {
+    expect(resolveTargetDir('/priv/out/docs/x', '/priv/out')).toBe(path.resolve('/priv/out/docs/x'));
+  });
+
+  it('resolveTargetDir refuses the output folder itself, siblings and ..', () => {
+    for (const bad of ['/priv/out', '/priv/other/x', '/priv/out/../x', '/priv/outside/x']) {
+      expect(() => resolveTargetDir(bad, '/priv/out')).toThrow(/OFFICE_OUTPUT_DIR/);
+    }
+    try { resolveTargetDir('/etc', '/priv/out'); } catch (e) { expect((e as { statusCode?: number }).statusCode).toBe(400); }
   });
 });

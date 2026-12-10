@@ -246,6 +246,19 @@ export function TaskDetail({ run: r }: { run: Run }) {
               <span className="text-[11px] text-muted-foreground">{t('Destination')} <Mono className="text-[11px]">{task.targetPath}</Mono></span>
             </div>
           )}
+          {task.noLlmTrace && task.phase === 'ready' && (
+            <section className="space-y-2">
+              <p className="text-xs font-semibold">{t('Local copy: replicate the changes by hand (no PR for this repository)')}</p>
+              {task.patchFile && (
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="text-muted-foreground">{t('Patch')}</span> <Mono className="text-[11px]">{task.patchFile}</Mono>
+                  <Button size="xs" variant="ghost" aria-label={t('Copy the path')} onClick={() => { void navigator.clipboard?.writeText(task.patchFile!).catch(() => undefined); }}><Copy /> {t('Copy the path')}</Button>
+                </div>
+              )}
+              <List title={k('Changed files')} items={task.changedFiles ?? []} />
+              <List title={k('Possible LLM traces in the patch')} items={(task.traceWarnings ?? []).map(w => `${w.file}:${w.line} ${w.text}`)} tone="warning" />
+            </section>
+          )}
           {task.phase === 'ready' && mode === 'scratch' && !task.targetPath && (
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <span className="text-muted-foreground">{t('Result in')}</span> <Mono className="text-[11px]">{task.worktree}</Mono>

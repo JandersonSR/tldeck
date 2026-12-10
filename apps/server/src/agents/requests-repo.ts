@@ -4,7 +4,10 @@ import { ObjectId } from 'mongodb';
 import { DocRepo } from '../store/doc-repo.js';
 import type { DeckStore } from '../store/store.js';
 
-export type RequestSource = { kind: 'issue'; url: string } | { kind: 'activity'; id: string };
+export type RequestSource =
+  | { kind: 'issue'; url: string }
+  | { kind: 'activity'; id: string }
+  | { kind: 'chat'; provider: 'discord'; channelId: string; messageId: string; url: string };
 export type RequestStatus = 'triaging' | 'needs_input' | 'queued' | 'dispatched' | 'cancelled' | 'failed';
 
 /** Requests that still hold the item (a new one for the same sourceKey is refused). */
@@ -23,7 +26,7 @@ export interface Triage {
 export interface AgentRequest {
   _id?: ObjectId;
   source: RequestSource;
-  sourceKey: string;              // 'gh:owner/repo#n' | 'activity:<id>'
+  sourceKey: string;              // 'gh:owner/repo#n' | 'activity:<id>' | 'chat:<messageId>'
   title: string;                  // masked
   body: string;                   // masked
   userPrompt: string;             // masked
@@ -37,6 +40,12 @@ export interface AgentRequest {
   question?: string | undefined;
   error?: string | undefined;
   runId?: string | undefined;
+  /** Office ledger entry that created it (kind 'chat'): the office reports the result back in that thread. */
+  origin?: { ledgerId: string } | undefined;
+  /** docs/runbook (office): the private folder the files go to (inside OFFICE_OUTPUT_DIR), a repo that is only READ for context, and the run mode. */
+  targetDir?: string | undefined;
+  contextRepo?: string | undefined;
+  mode?: 'code' | 'docs' | undefined;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -61,6 +70,7 @@ export function compareRequests(
 /** sourceKey of a GitHub issue URL ('gh:owner/repo#n'), or of an activity. */
 export function sourceKeyOf(source: RequestSource): string {
   if (source.kind === 'activity') return `activity:${source.id}`;
+  if (source.kind === 'chat') return `chat:${source.messageId}`;
   const m = source.url.match(/^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/issues\/(\d+)\/?$/);
   return m ? `gh:${m[1]}/${m[2]}#${m[3]}` : `gh:${source.url}`;
 }

@@ -35,6 +35,7 @@ export interface TaskState {
   verify?: { command: string; ok: boolean; code: number | null; output: string; durationMs: number };
   prUrl?: string; error?: string;
   workspace?: 'git' | 'local' | 'scratch'; targetPath?: string; appliedCount?: number;
+  noLlmTrace?: boolean; patchFile?: string; changedFiles?: string[]; traceWarnings?: Array<{ file: string; line: number; text: string }>;
 }
 
 export interface QualityBucket {

@@ -45,6 +45,7 @@ export class AgentService {
   }
 
   resolveRepoPath(repoName: string) { return this.ctx.resolveRepoPath(repoName); }
+  isNoLlmTrace(...names: Array<string | undefined>) { return this.ctx.isNoLlmTrace(...names); }
   cancel(id: string) { return this.ctx.cancel(id); }
   list() { return this.ctx.runs.list(); }
   get(id: string) { return this.ctx.runs.get(id); }

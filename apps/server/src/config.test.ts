@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import path from 'node:path';
 import { CONFIG_ROOT, parseConfig, REPO_ROOT } from './config.js';
 
 describe('parseConfig', () => {
@@ -22,6 +23,17 @@ describe('parseConfig', () => {
 
   it('STORAGE=mongo is the only way to use MongoDB', () => {
     expect(parseConfig({ STORAGE: 'mongo', MONGO_URI: 'mongodb://localhost/x' }).mongo.storage).toBe('mongo');
+  });
+
+  it('NO_LLM_TRACE_REPOS: empty by default, lowercase patterns when set', () => {
+    expect(parseConfig({}).noLlmTrace.patterns).toEqual([]);
+    expect(parseConfig({ NO_LLM_TRACE_REPOS: '' }).noLlmTrace.patterns).toEqual([]);
+    expect(parseConfig({ NO_LLM_TRACE_REPOS: '*Client-X*, api-x ,' }).noLlmTrace.patterns).toEqual(['*client-x*', 'api-x']);
+  });
+
+  it('DAILY_GIT_AUTHOR: unset by default, trimmed when set', () => {
+    expect(parseConfig({}).daily.gitAuthor).toBeUndefined();
+    expect(parseConfig({ DAILY_GIT_AUTHOR: ' me@example.com ' }).daily.gitAuthor).toBe('me@example.com');
   });
 
   it('parses the office settings', () => {
@@ -151,6 +163,16 @@ describe('parseConfig (R3 base)', () => {
     expect(c.office.approvals.mergeReady).toBe(true);
     expect(c.finops.alertPcts).toEqual([80, 100]);
     expect(c.catalog.file).toBeUndefined();
+  });
+
+  it('owner reactions on delegated work are on by default and can be turned off', () => {
+    expect(parseConfig({}).office.runReactions).toBe(true);
+    expect(parseConfig({ OFFICE_RUN_REACTIONS: 'off' }).office.runReactions).toBe(false);
+  });
+
+  it('the office output folder defaults under the home folder and can be set', () => {
+    expect(parseConfig({}).office.outputDir).toMatch(/office[\\/]output$/);
+    expect(parseConfig({ OFFICE_OUTPUT_DIR: '/priv/out' }).office.outputDir).toBe(path.resolve('/priv/out'));
   });
 
   it('keeps only valid manual costs', () => {

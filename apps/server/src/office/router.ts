@@ -27,9 +27,10 @@ export type RouteDecision =
   | { action: 'ambiguous'; candidates: string[] }
   | { action: 'unknown_agent' }
   | { action: 'paused'; agentId: string }
-  | { action: 'run'; agentId: string; text: string };
+  | { action: 'run'; agentId: string; text: string; repo?: string };
 
 const TOKEN_RE = /(?:^|\s)agent:([a-z0-9][a-z0-9-]*)\b/i;
+export const REPO_RE =/(?:^|\s)repo:([\w.-]+(?:\/[\w.-]+)?)(?=\s|$)/i;
 
 export function routeMessage(msg: RouteMessage, ctx: RouteContext): RouteDecision {
   if (msg.isBot) return { action: 'ignore', reason: 'bot' };
@@ -42,10 +43,13 @@ export function routeMessage(msg: RouteMessage, ctx: RouteContext): RouteDecisio
   const mentioned = msg.mentions.includes(ctx.botUserId) || (msg.roleMentions ?? []).some(r => ctx.botRoleIds?.has(r))
     || new RegExp(mentionRe.source).test(msg.text);
   const token = TOKEN_RE.exec(msg.text);
-  const clean = (t: string) => t.replace(mentionRe, ' ').replace(new RegExp(TOKEN_RE.source, 'gi'), ' ').replace(/\s+/g, ' ').trim();
+  const clean = (t: string) => t.replace(mentionRe, ' ').replace(new RegExp(TOKEN_RE.source, 'gi'), ' ').replace(new RegExp(REPO_RE.source, 'gi'), ' ')
+    // Line breaks stay: a digest request carries pasted dailies, one per line.
+    .replace(/[^\S\n]+/g, ' ').replace(/ ?\n ?/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  const repo = REPO_RE.exec(msg.text)?.[1];
 
   const done = (agentId: string): RouteDecision =>
-    ctx.paused.has(agentId) ? { action: 'paused', agentId } : { action: 'run', agentId, text: clean(msg.text) };
+    ctx.paused.has(agentId) ? { action: 'paused', agentId } : { action: 'run', agentId, text: clean(msg.text), ...(repo ? { repo } : {}) };
 
   if (token) {
     const id = token[1]!.toLowerCase();
@@ -56,6 +60,14 @@ export function routeMessage(msg: RouteMessage, ctx: RouteContext): RouteDecisio
   if (!inChannel.length) return mentioned ? { action: 'unknown_agent' } : { action: 'ignore', reason: 'no_mention' };
   const eligible = inChannel.filter(c => !c.triggers.mention || mentioned);
   if (!eligible.length) return { action: 'ignore', reason: 'no_mention' };
-  if (eligible.length > 1) return { action: 'ambiguous', candidates: eligible.map(c => c.id) };
+  if (eligible.length > 1) {
+    // Several cards share the channel: the first word picks one (`daily ...`); else the only card without prefixes is the default.
+    const first = clean(msg.text).split(/\s/)[0]?.toLowerCase() ?? '';
+    const byPrefix = eligible.filter(c => c.triggers.prefixes.includes(first));
+    if (byPrefix.length === 1) return done(byPrefix[0]!.id);
+    const noPrefix = eligible.filter(c => !c.triggers.prefixes.length);
+    if (noPrefix.length === 1) return done(noPrefix[0]!.id);
+    return { action: 'ambiguous', candidates: eligible.map(c => c.id) };
+  }
   return done(eligible[0]!.id);
 }

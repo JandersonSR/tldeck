@@ -998,6 +998,7 @@ export const PT: Record<string, string> = {
   'answered': 'respondido',
   'andon': 'andon',
   'refused': 'recusado',
+  'delegated': 'encaminhado',
   'Andon': 'Andon',
   'Budget': 'Orçamento',
   'Proposal': 'Proposta',

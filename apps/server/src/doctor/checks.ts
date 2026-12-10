@@ -4,6 +4,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { REPO_ROOT, type Config } from '../config.js';
 import { loadCatalog } from '../catalog/file.js';
+import { insideGitTree } from '../agents/worktree.js';
 import { loadRoster } from '../office/roster.js';
 
 export type DoctorState = 'ok' | 'warn' | 'off' | 'error';
@@ -110,6 +111,10 @@ function officeChecks(cfg: Config, env: Record<string, string | undefined>): Doc
     ? { id: 'office-channels', label: 'Office channels', state: 'ok', detail: `${o.channels.length} configured (${o.channels.map(c => c.role).join(', ')})` }
     : { id: 'office-channels', label: 'Office channels', state: 'warn', detail: 'none', hint: 'set OFFICE_CHANNELS=role=channelId;...' });
 
+  out.push(insideGitTree(o.outputDir)
+    ? { id: 'office-output', label: 'Office output folder', state: 'error', detail: 'inside a git repository (docs and runbooks must stay private)', hint: 'set OFFICE_OUTPUT_DIR to a folder outside any git repo' }
+    : { id: 'office-output', label: 'Office output folder', state: 'ok', detail: 'outside git (docs and runbook cards write here, with a backup before overwriting)' });
+
   const roster = loadRoster(o.agentsDir, env);
   out.push(roster.cards.length
     ? { id: 'office-roster', label: 'Office roster', state: 'ok', detail: `${roster.cards.length} agent(s): ${roster.cards.map(c => c.id).join(', ')}` }
@@ -150,6 +155,14 @@ function officeChecks(cfg: Config, env: Record<string, string | undefined>): Doc
       : { id: 'office-webhooks', label: 'Office persona webhooks', state: 'ok', detail: `${o.personaWebhooks.length} configured` });
   }
   return out;
+}
+
+function noLlmTraceCheck(cfg: Config): DoctorCheck {
+  const n = cfg.noLlmTrace.patterns.length;
+  if (n) return { id: 'no-llm-trace', label: 'No-LLM-trace repos', state: 'ok', detail: `${n} pattern(s): tasks there run in a local copy, with no push or PR` };
+  return cfg.office.enabled
+    ? { id: 'no-llm-trace', label: 'No-LLM-trace repos', state: 'warn', detail: 'empty: no repository is protected from LLM traces', hint: 'set NO_LLM_TRACE_REPOS (comma globs on the repo name)' }
+    : { id: 'no-llm-trace', label: 'No-LLM-trace repos', state: 'off', detail: 'empty (NO_LLM_TRACE_REPOS)' };
 }
 
 function processSignalChecks(cfg: Config): DoctorCheck[] {
@@ -274,6 +287,7 @@ export async function runDoctor(cfg: Config, opts: DoctorOptions = {}): Promise<
 
   if (opts.online) out.push(...await onlineChecks(cfg));
   out.push(...officeChecks(cfg, env));
+  out.push(noLlmTraceCheck(cfg));
   out.push(...processSignalChecks(cfg));
   out.push(...r3Checks(cfg, env));
   return out;
